@@ -2,7 +2,7 @@
 
 ## Godot 4.5 current-branch verification
 - Godot editor scan: **PASS**.
-- Structural and physics validation (`godot-project/tests/run_validation.gd`): **PASS**. The generated route measured 4,024.79 m; road and terrain collision/PBR checks, all three vehicle definitions, forward acceleration direction, braking, handbrake, wet grip, and both direction-change interlocks passed.
+- Structural and physics validation (`godot-project/tests/run_validation.gd`): **PASS**. The generated route measured 4,024.79 m; road and terrain collision/PBR checks, clearcoat-enabled paint surfaces on all three vehicle definitions, forward acceleration direction, braking, handbrake, wet grip, and both direction-change interlocks passed.
 - Braking calibration: sports coupe 100–0 km/h 51.21 m/4.03 s and 60–0 19.67 m; SUV 51.35 m/4.03 s and 19.58 m; EV sedan 51.46 m/4.03 s and 19.59 m. At 60–0, reduced-grip wet-mode stopping distances were 28.84 m, 28.65 m, and 28.76 m respectively. Progressive 100–0 stops were 58.00–58.22 m. These are headless physics measurements, not FPS or visual-quality results.
 - Screenshot capture now waits for `RenderingServer.frame_post_draw`, supports F12 and debug command-line capture, and writes to `user://diagnostics`; actual graphical capture remains unverified.
 - Main-scene headless run (`--quit-after 300`): **PASS**.

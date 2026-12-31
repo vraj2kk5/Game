@@ -314,7 +314,7 @@ func _has_paint_override(parent: Node, color: Color) -> bool:
 		if mesh_instance.mesh != null:
 			for surface in range(mesh_instance.mesh.get_surface_count()):
 				var material := mesh_instance.get_surface_override_material(surface) as StandardMaterial3D
-				if material != null and material.albedo_color.is_equal_approx(color):
+				if material != null and material.albedo_color.is_equal_approx(color) and material.clearcoat_enabled and material.clearcoat > 0.0:
 					return true
 	for child in parent.get_children():
 		if _has_paint_override(child, color):

@@ -74,6 +74,7 @@ func build(world_builder: WorldBuilder = null, vehicle_definition: VehicleDefini
 		return
 	model.name = "VehicleModel"
 	add_child(model)
+	_prepare_paint_materials(model)
 	if not _build_wheels():
 		return
 	_build_camera_anchors()
@@ -442,6 +443,22 @@ func set_paint_color(color: Color) -> void:
 		return
 	if not _apply_paint_color_recursive(model, color):
 		push_error("Vehicle has no matching customizable paint material: " + String(definition.identifier))
+
+func _prepare_paint_materials(parent: Node) -> void:
+	if parent is MeshInstance3D:
+		var mesh_instance := parent as MeshInstance3D
+		if mesh_instance.mesh != null:
+			for surface in range(mesh_instance.mesh.get_surface_count()):
+				var material := mesh_instance.get_active_material(surface) as StandardMaterial3D
+				if material == null or not definition.customizable_material_slots.has(material.resource_name):
+					continue
+				var paint := material.duplicate() as StandardMaterial3D
+				paint.clearcoat_enabled = true
+				paint.clearcoat = 0.72
+				paint.clearcoat_roughness = 0.2
+				mesh_instance.set_surface_override_material(surface, paint)
+	for child in parent.get_children():
+		_prepare_paint_materials(child)
 
 func _apply_paint_color_recursive(parent: Node, color: Color) -> bool:
 	var applied := false
