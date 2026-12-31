@@ -30,6 +30,8 @@ func build() -> void:
 	_build_intersections()
 	_build_settlement()
 	_build_roadside()
+	_build_indian_landmarks()
+	_build_roadside_foliage()
 	_build_reflection_probe()
 
 func get_start_position() -> Vector3:
@@ -192,6 +194,7 @@ func _terrain_material() -> StandardMaterial3D:
 	material.heightmap_scale = 0.035
 	material.roughness = 0.94
 	material.uv1_scale = Vector3(1.0, 1.0, 1.0)
+	material.albedo_color = Color(0.42, 0.50, 0.30)
 	material.texture_filter = BaseMaterial3D.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS_ANISOTROPIC
 	return material
 
@@ -394,6 +397,114 @@ func _build_settlement() -> void:
 			building.scale = Vector3.ONE * 1.45
 			add_child(building)
 			building_index += 1
+
+func _build_indian_landmarks() -> void:
+	var landmarks := Node3D.new()
+	landmarks.name = "IndianLandmarks"
+	add_child(landmarks)
+
+	# Petrol Pump near highway start (left shoulder)
+	var pump_dist := route.get_baked_length() * 0.5 + 85.0
+	var p_pos := route.sample_baked(pump_dist, true)
+	var p_tan := _route_tangent(pump_dist)
+	var p_side := Vector3(-p_tan.z, 0.0, p_tan.x).normalized()
+	var pump_root := Node3D.new()
+	pump_root.name = "IndianPetrolPump"
+	pump_root.position = p_pos - p_side * 14.5
+	pump_root.basis = Basis.looking_at(p_tan, Vector3.UP)
+	landmarks.add_child(pump_root)
+
+	var canopy := MeshInstance3D.new()
+	var canopy_mesh := BoxMesh.new()
+	canopy_mesh.size = Vector3(11.0, 0.45, 16.0)
+	var canopy_mat := StandardMaterial3D.new()
+	canopy_mat.albedo_color = Color(0.82, 0.14, 0.14)
+	canopy_mat.roughness = 0.4
+	canopy_mesh.material = canopy_mat
+	canopy.mesh = canopy_mesh
+	canopy.position = Vector3(0.0, 4.4, 0.0)
+	pump_root.add_child(canopy)
+
+	for px in [-4.2, 4.2]:
+		for pz in [-5.5, 5.5]:
+			var pillar := MeshInstance3D.new()
+			var p_mesh := BoxMesh.new()
+			p_mesh.size = Vector3(0.45, 4.4, 0.45)
+			var p_mat := StandardMaterial3D.new()
+			p_mat.albedo_color = Color(0.9, 0.9, 0.92)
+			p_mesh.material = p_mat
+			pillar.mesh = p_mesh
+			pillar.position = Vector3(px, 2.2, pz)
+			pump_root.add_child(pillar)
+
+	# EV Charging Station further along route
+	var ev_dist := route.get_baked_length() * 0.5 + 220.0
+	var e_pos := route.sample_baked(ev_dist, true)
+	var e_tan := _route_tangent(ev_dist)
+	var e_side := Vector3(-e_tan.z, 0.0, e_tan.x).normalized()
+	var ev_root := Node3D.new()
+	ev_root.name = "EVChargingStation"
+	ev_root.position = e_pos - e_side * 13.5
+	ev_root.basis = Basis.looking_at(e_tan, Vector3.UP)
+	landmarks.add_child(ev_root)
+
+	var ev_canopy := MeshInstance3D.new()
+	var ev_mesh := BoxMesh.new()
+	ev_mesh.size = Vector3(8.5, 0.35, 12.0)
+	var ev_mat := StandardMaterial3D.new()
+	ev_mat.albedo_color = Color(0.08, 0.58, 0.48)
+	ev_mat.roughness = 0.35
+	ev_mesh.material = ev_mat
+	ev_canopy.mesh = ev_mesh
+	ev_canopy.position = Vector3(0.0, 3.8, 0.0)
+	ev_root.add_child(ev_canopy)
+
+func _build_roadside_foliage() -> void:
+	var tree_scene := load("res://assets/environment/tree.glb") as PackedScene
+	if tree_scene == null:
+		return
+	var sample_tree := tree_scene.instantiate()
+	var tree_mesh: Mesh = null
+	var queue: Array[Node] = [sample_tree]
+	while not queue.is_empty():
+		var n: Node = queue.pop_front()
+		if n is MeshInstance3D and (n as MeshInstance3D).mesh != null:
+			tree_mesh = (n as MeshInstance3D).mesh
+			break
+		for c in n.get_children():
+			queue.append(c)
+	sample_tree.queue_free()
+	if tree_mesh == null:
+		return
+
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 90210
+	var transforms: Array[Transform3D] = []
+	var total_len := route.get_baked_length()
+	var d := 20.0
+	while d < total_len - 20.0:
+		var pt := route.sample_baked(d, true)
+		var tan := _route_tangent(d)
+		var side := Vector3(-tan.z, 0.0, tan.x).normalized()
+		for s in [-1.0, 1.0]:
+			var offset: float = float(s) * rng.randf_range(15.0, 34.0)
+			var pos: Vector3 = pt + side * offset
+			pos.y = _terrain_height(pos.x, pos.z) - 0.15
+			var sc := rng.randf_range(1.25, 2.25)
+			var b := Basis(Vector3.UP, rng.randf_range(0.0, TAU)).scaled(Vector3.ONE * sc)
+			transforms.append(Transform3D(b, pos))
+		d += 28.0
+
+	var mm := MultiMesh.new()
+	mm.transform_format = MultiMesh.TRANSFORM_3D
+	mm.mesh = tree_mesh
+	mm.instance_count = transforms.size()
+	for i in range(transforms.size()):
+		mm.set_instance_transform(i, transforms[i])
+	var mmi := MultiMeshInstance3D.new()
+	mmi.name = "InstancedRoadsideTrees"
+	mmi.multimesh = mm
+	add_child(mmi)
 
 func _build_reflection_probe() -> void:
 	var probe := ReflectionProbe.new()
