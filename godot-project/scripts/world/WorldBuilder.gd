@@ -24,16 +24,18 @@ var sun: DirectionalLight3D
 var day_sky: Sky
 var night_sky: Sky
 var _asphalt_materials: Array[StandardMaterial3D] = []
+var _night_lights: Array[Light3D] = []
 var _road_wetness := 0.0
+var _corridor_samples: PackedVector3Array = PackedVector3Array()
 
 func build() -> void:
 	_build_environment()
-	_build_terrain()
 	_build_route()
+	_cache_corridor_samples()
+	_build_terrain()
 	_build_road()
 	_build_intersections()
 	_build_settlement()
-	_build_roadside()
 	_build_indian_landmarks()
 	_build_roadside_foliage()
 	_build_reflection_probe()
@@ -52,40 +54,41 @@ func _build_environment() -> void:
 	day_sky = Sky.new()
 	var panorama := PanoramaSkyMaterial.new()
 	panorama.panorama = load("res://assets/environment/kloppenheim_06_puresky_1k.hdr")
-	panorama.energy_multiplier = 0.55
+	panorama.energy_multiplier = 0.72
 	day_sky.sky_material = panorama
 	night_sky = Sky.new()
 	var night_material := ProceduralSkyMaterial.new()
 	night_material.sky_top_color = Color(0.012, 0.022, 0.055)
-	night_material.sky_horizon_color = Color(0.055, 0.075, 0.1)
+	night_material.sky_horizon_color = Color(0.055, 0.075, 0.11)
 	night_material.ground_bottom_color = Color(0.012, 0.018, 0.024)
-	night_material.ground_horizon_color = Color(0.045, 0.06, 0.07)
+	night_material.ground_horizon_color = Color(0.045, 0.06, 0.075)
 	night_sky.sky_material = night_material
 	environment.sky = day_sky
 	environment.ambient_light_source = Environment.AMBIENT_SOURCE_SKY
-	environment.ambient_light_energy = 0.35
+	environment.ambient_light_energy = 0.42
 	environment.tonemap_mode = Environment.TONE_MAPPER_ACES
-	environment.tonemap_exposure = 0.85
-	environment.tonemap_white = 4.0
+	environment.tonemap_exposure = 0.92
+	environment.tonemap_white = 4.5
 	environment.ssao_enabled = true
-	environment.ssao_intensity = 1.2
+	environment.ssao_intensity = 1.25
 	environment.ssr_enabled = false
 	environment.sdfgi_enabled = false
 	environment.fog_enabled = true
-	environment.fog_light_color = Color(0.58, 0.65, 0.68)
-	environment.fog_density = 0.0006
-	environment.fog_aerial_perspective = 0.25
+	environment.fog_light_color = Color(0.64, 0.70, 0.74)
+	environment.fog_density = 0.00048
+	environment.fog_aerial_perspective = 0.28
 
 	world_environment = WorldEnvironment.new()
 	world_environment.environment = environment
 	add_child(world_environment)
 
 	sun = DirectionalLight3D.new()
-	sun.light_color = Color(1.0, 0.95, 0.84)
-	sun.light_energy = 1.15
+	sun.light_color = Color(1.0, 0.95, 0.86)
+	sun.light_energy = 1.38
 	sun.directional_shadow_mode = DirectionalLight3D.SHADOW_PARALLEL_4_SPLITS
+	sun.directional_shadow_max_distance = 220.0
 	sun.shadow_enabled = true
-	sun.rotation_degrees = Vector3(-39.0, -32.0, 0.0)
+	sun.rotation_degrees = Vector3(-36.0, -34.0, 0.0)
 	add_child(sun)
 
 	terrain_noise.seed = 481516
@@ -109,13 +112,13 @@ func set_time_of_day(tod: int) -> void:
 			set_night_mode(false)
 			sun.rotation_degrees = Vector3(-12.0, -68.0, 0.0)
 			sun.light_color = Color(1.0, 0.72, 0.48)
-			sun.light_energy = 1.05
+			sun.light_energy = 1.1
 			world_environment.environment.fog_light_color = Color(0.72, 0.58, 0.50)
 		TimeOfDay.MORNING:
 			set_night_mode(false)
-			sun.rotation_degrees = Vector3(-39.0, -32.0, 0.0)
-			sun.light_color = Color(1.0, 0.95, 0.84)
-			sun.light_energy = 1.45
+			sun.rotation_degrees = Vector3(-36.0, -34.0, 0.0)
+			sun.light_color = Color(1.0, 0.95, 0.86)
+			sun.light_energy = 1.42
 		TimeOfDay.AFTERNOON:
 			set_night_mode(false)
 			sun.rotation_degrees = Vector3(-62.0, 18.0, 0.0)
@@ -125,7 +128,7 @@ func set_time_of_day(tod: int) -> void:
 			set_night_mode(false)
 			sun.rotation_degrees = Vector3(-10.0, 74.0, 0.0)
 			sun.light_color = Color(1.0, 0.54, 0.28)
-			sun.light_energy = 0.95
+			sun.light_energy = 0.98
 			world_environment.environment.fog_light_color = Color(0.68, 0.44, 0.36)
 		TimeOfDay.NIGHT:
 			set_night_mode(true)
@@ -134,12 +137,12 @@ func set_weather(weather: int) -> float:
 	if world_environment == null:
 		return 0.0
 	var wetness := 0.0
-	var fog_d := 0.0006
+	var fog_d := 0.00048
 	var rain_amount := 0
 	match weather:
 		WeatherType.CLEAR:
 			wetness = 0.0
-			fog_d = 0.0006
+			fog_d = 0.00048
 		WeatherType.CLOUDY:
 			wetness = 0.15
 			fog_d = 0.0014
@@ -188,9 +191,13 @@ func set_night_mode(enabled: bool) -> void:
 	if world_environment == null or sun == null:
 		return
 	world_environment.environment.sky = night_sky if enabled else day_sky
-	sun.light_energy = 0.0 if enabled else 1.45
-	world_environment.environment.ambient_light_energy = 0.18 if enabled else 0.35
-	world_environment.environment.fog_light_color = Color(0.045, 0.06, 0.08) if enabled else Color(0.58, 0.65, 0.68)
+	sun.light_energy = 0.08 if enabled else 1.42
+	sun.light_color = Color(0.32, 0.42, 0.65) if enabled else Color(1.0, 0.95, 0.86)
+	world_environment.environment.ambient_light_energy = 0.22 if enabled else 0.42
+	world_environment.environment.fog_light_color = Color(0.045, 0.06, 0.09) if enabled else Color(0.64, 0.70, 0.74)
+	for nl in _night_lights:
+		if nl != null and is_instance_valid(nl):
+			nl.visible = enabled
 
 func set_road_wetness(wetness: float) -> void:
 	_road_wetness = clampf(wetness, 0.0, 1.0)
@@ -200,6 +207,44 @@ func set_road_wetness(wetness: float) -> void:
 
 func _terrain_height(x: float, z: float) -> float:
 	return terrain_noise.get_noise_2d(x, z) * 32.0 + ridge_noise.get_noise_2d(x, z) * 10.0
+
+func _cache_corridor_samples() -> void:
+	_corridor_samples.clear()
+	if route == null:
+		return
+	var len := route.get_baked_length()
+	var d := 0.0
+	while d <= len:
+		_corridor_samples.append(route.sample_baked(d, true))
+		d += 12.0
+
+func _graded_terrain_height(x: float, z: float) -> float:
+	var base := _terrain_height(x, z)
+	if _corridor_samples.is_empty():
+		return base
+	# Rapid bounding test: main road X spans ~[-60, 60]
+	if absf(x) > 95.0:
+		return base
+	var best_d2 := 1e12
+	var best_y := base
+	for pt in _corridor_samples:
+		var dz := pt.z - z
+		if absf(dz) > 36.0:
+			continue
+		var dx := pt.x - x
+		var d2 := dx * dx + dz * dz
+		if d2 < best_d2:
+			best_d2 = d2
+			best_y = pt.y
+	if best_d2 > 34.0 * 34.0:
+		return base
+	var dist := sqrt(best_d2)
+	var bed_y := minf(base, best_y - 0.90)
+	# Add natural flanking rock/earth slopes alongside the tunnel portals (d=2150..2270, x outside corridor)
+	if dist <= 16.0:
+		return bed_y
+	var t := smoothstep(16.0, 38.0, dist)
+	return lerpf(bed_y, base, t)
 
 func _build_terrain() -> void:
 	var columns := int(TERRAIN_HALF_WIDTH * 2.0 / TERRAIN_STEP) + 1
@@ -219,12 +264,12 @@ func _build_terrain() -> void:
 		for x_index in range(columns):
 			var x := -TERRAIN_HALF_WIDTH + float(x_index) * TERRAIN_STEP
 			var index := z_index * columns + x_index
-			var height := _terrain_height(x, z)
-			var gradient_x := (_terrain_height(x + 1.0, z) - _terrain_height(x - 1.0, z)) * 0.5
-			var gradient_z := (_terrain_height(x, z + 1.0) - _terrain_height(x, z - 1.0)) * 0.5
+			var height := _graded_terrain_height(x, z)
+			var gradient_x := (_graded_terrain_height(x + 2.0, z) - _graded_terrain_height(x - 2.0, z)) * 0.25
+			var gradient_z := (_graded_terrain_height(x, z + 2.0) - _graded_terrain_height(x, z - 2.0)) * 0.25
 			vertices[index] = Vector3(x, height, z)
 			normals[index] = Vector3(-gradient_x, 1.0, -gradient_z).normalized()
-			uvs[index] = Vector2(x / 12.0, z / 12.0)
+			uvs[index] = Vector2(x / 9.0, z / 9.0)
 
 	for z_index in range(rows - 1):
 		for x_index in range(columns - 1):
@@ -236,11 +281,11 @@ func _build_terrain() -> void:
 			var second_slope := (normals[index + 1].y + normals[next_row].y + normals[next_row + 1].y) / 3.0
 			var first_height := (vertices[index].y + vertices[next_row].y + vertices[index + 1].y) / 3.0
 			var second_height := (vertices[index + 1].y + vertices[next_row].y + vertices[next_row + 1].y) / 3.0
-			if first_slope < 0.92 or first_height > 26.0:
+			if first_slope < 0.92 or first_height > 25.0:
 				_append_terrain_triangle(rock_indices, index, index + 1, next_row)
 			else:
 				_append_terrain_triangle(ground_indices, index, index + 1, next_row)
-			if second_slope < 0.92 or second_height > 26.0:
+			if second_slope < 0.92 or second_height > 25.0:
 				_append_terrain_triangle(rock_indices, index + 1, next_row + 1, next_row)
 			else:
 				_append_terrain_triangle(ground_indices, index + 1, next_row + 1, next_row)
@@ -278,10 +323,10 @@ func _terrain_material() -> StandardMaterial3D:
 	material.ao_texture = load("res://assets/materials/terrain/Ground037_1K-JPG_AmbientOcclusion.jpg")
 	material.heightmap_enabled = true
 	material.heightmap_texture = load("res://assets/materials/terrain/Ground037_1K-JPG_Displacement.jpg")
-	material.heightmap_scale = 0.035
-	material.roughness = 0.94
+	material.heightmap_scale = 0.03
+	material.roughness = 0.95
 	material.uv1_scale = Vector3(1.0, 1.0, 1.0)
-	material.albedo_color = Color(0.42, 0.50, 0.30)
+	material.albedo_color = Color(0.54, 0.56, 0.40)
 	material.texture_filter = BaseMaterial3D.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS_ANISOTROPIC
 	return material
 
@@ -296,7 +341,7 @@ func _rock_material() -> StandardMaterial3D:
 	material.heightmap_enabled = true
 	material.heightmap_texture = load("res://assets/materials/rock/Rock030_1K-JPG_Displacement.jpg")
 	material.heightmap_scale = 0.025
-	material.roughness = 0.88
+	material.roughness = 0.89
 	material.texture_filter = BaseMaterial3D.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS_ANISOTROPIC
 	return material
 
@@ -334,15 +379,55 @@ func _build_road() -> void:
 
 	_add_road_surface(road_root, -ROAD_HALF_WIDTH, ROAD_HALF_WIDTH, _asphalt_material(), "Asphalt", true)
 	for section in [[0.0, 1320.0], [2680.0, length]]:
-		_add_road_surface(road_root, -(ROAD_HALF_WIDTH + SHOULDER_WIDTH), -ROAD_HALF_WIDTH, _asphalt_material(), "LeftShoulder", true, section[0], section[1])
-		_add_road_surface(road_root, ROAD_HALF_WIDTH, ROAD_HALF_WIDTH + SHOULDER_WIDTH, _asphalt_material(), "RightShoulder", true, section[0], section[1])
-		_add_road_line(road_root, -ROAD_HALF_WIDTH + 0.18, 0.075, Color(0.88, 0.88, 0.83), 0.0, section[1] - section[0], "LeftEdgeLine", section[0])
-		_add_road_line(road_root, ROAD_HALF_WIDTH - 0.18, 0.075, Color(0.88, 0.88, 0.83), 0.0, section[1] - section[0], "RightEdgeLine", section[0])
-	_add_road_line(road_root, -0.13, 0.055, Color(0.91, 0.69, 0.12), 0.0, length, "CenterlineLeft")
-	_add_road_line(road_root, 0.13, 0.055, Color(0.91, 0.69, 0.12), 0.0, length, "CenterlineRight")
-	_add_road_line(road_root, 0.0, 0.045, Color(0.91, 0.91, 0.88), 4.0, length, "LaneDashes")
+		_add_road_surface(road_root, -(ROAD_HALF_WIDTH + SHOULDER_WIDTH), -ROAD_HALF_WIDTH, _shoulder_material(), "LeftShoulder", true, section[0], section[1])
+		_add_road_surface(road_root, ROAD_HALF_WIDTH, ROAD_HALF_WIDTH + SHOULDER_WIDTH, _shoulder_material(), "RightShoulder", true, section[0], section[1])
+		_add_road_line(road_root, -ROAD_HALF_WIDTH + 0.18, 0.075, Color(0.90, 0.90, 0.85), 0.0, section[1] - section[0], "LeftEdgeLine", section[0])
+		_add_road_line(road_root, ROAD_HALF_WIDTH - 0.18, 0.075, Color(0.90, 0.90, 0.85), 0.0, section[1] - section[0], "RightEdgeLine", section[0])
+	_add_road_line(road_root, -0.13, 0.055, Color(0.93, 0.72, 0.12), 0.0, length, "CenterlineLeft")
+	_add_road_line(road_root, 0.13, 0.055, Color(0.93, 0.72, 0.12), 0.0, length, "CenterlineRight")
+	_add_road_line(road_root, 0.0, 0.045, Color(0.92, 0.92, 0.89), 4.0, length, "LaneDashes")
 	_build_highway_section(road_root)
+	_build_road_skirts(road_root, length)
 	_build_guardrails(road_root, length)
+	_build_tunnel_and_bridge(road_root)
+
+func _build_road_skirts(parent: Node3D, route_length: float) -> void:
+	# Grounded sloped gravel/earth embankment along outer edges so road never shows a seam over terrain
+	var skirt_mat := StandardMaterial3D.new()
+	skirt_mat.albedo_texture = load("res://assets/materials/terrain/Ground037_1K-JPG_Color.jpg")
+	skirt_mat.roughness = 0.96
+	skirt_mat.albedo_color = Color(0.46, 0.45, 0.36)
+	var vertices := PackedVector3Array()
+	var normals := PackedVector3Array()
+	var uvs := PackedVector2Array()
+	var indices := PackedInt32Array()
+	for side_sign: float in [-1.0, 1.0]:
+		var sample_count := int(ceil(route_length / 8.0)) + 1
+		var start_v := vertices.size()
+		for i in range(sample_count):
+			var d := minf(float(i) * 8.0, route_length)
+			var pt := route.sample_baked(d, true)
+			var tan := _route_tangent(d)
+			var side := Vector3(-tan.z, 0.0, tan.x).normalized()
+			var inner_w: float = (8.9 if (d >= 1320.0 and d <= 2680.0) else (ROAD_HALF_WIDTH + SHOULDER_WIDTH)) * side_sign
+			var outer_w: float = inner_w + 3.2 * side_sign
+			vertices.append(pt + side * inner_w + Vector3.UP * 0.01)
+			vertices.append(pt + side * outer_w - Vector3.UP * 1.15)
+			var n: Vector3 = (side * side_sign * 0.45 + Vector3.UP).normalized()
+			normals.append(n)
+			normals.append(n)
+			uvs.append(Vector2(0.0, d / 6.0))
+			uvs.append(Vector2(1.0, d / 6.0))
+			if i < sample_count - 1:
+				var base := start_v + i * 2
+				if side_sign > 0.0:
+					indices.append_array(PackedInt32Array([base, base + 2, base + 1, base + 1, base + 2, base + 3]))
+				else:
+					indices.append_array(PackedInt32Array([base, base + 1, base + 2, base + 1, base + 3, base + 2]))
+	var skirt := MeshInstance3D.new()
+	skirt.name = "RoadEmbankmentSkirts"
+	skirt.mesh = _build_surface_mesh(vertices, normals, uvs, indices, skirt_mat)
+	parent.add_child(skirt)
 
 func _build_highway_section(parent: Node3D) -> void:
 	var start_distance := 1320.0
@@ -353,20 +438,117 @@ func _build_highway_section(parent: Node3D) -> void:
 		_add_road_surface(parent, minf(inner, outer), maxf(inner, outer), _asphalt_material(), "HighwayLane", true, start_distance, end_distance)
 		var shoulder_inner: float = 7.1 * side_sign
 		var shoulder_outer: float = 8.9 * side_sign
-		_add_road_surface(parent, minf(shoulder_inner, shoulder_outer), maxf(shoulder_inner, shoulder_outer), _asphalt_material(), "HighwayShoulder", true, start_distance, end_distance)
-		_add_road_line(parent, side_sign * 3.55, 0.055, Color(0.91, 0.91, 0.88), 4.0, end_distance - start_distance, "HighwayLaneDivider", start_distance)
-		_add_road_line(parent, side_sign * 7.0, 0.075, Color(0.88, 0.88, 0.83), 0.0, end_distance - start_distance, "HighwayEdgeLine", start_distance)
+		_add_road_surface(parent, minf(shoulder_inner, shoulder_outer), maxf(shoulder_inner, shoulder_outer), _shoulder_material(), "HighwayShoulder", true, start_distance, end_distance)
+		_add_road_line(parent, side_sign * 3.55, 0.085, Color(0.94, 0.94, 0.90), 4.0, end_distance - start_distance, "HighwayLaneDivider", start_distance)
+		_add_road_line(parent, side_sign * 7.0, 0.095, Color(0.92, 0.92, 0.87), 0.0, end_distance - start_distance, "HighwayEdgeLine", start_distance)
 
+	# Continuous slope-aligned Jersey concrete median barrier
 	var median := BoxMesh.new()
-	median.size = Vector3(0.65, 0.55, 8.35)
+	median.size = Vector3(0.58, 0.68, 6.2)
 	var median_material := StandardMaterial3D.new()
-	median_material.albedo_color = Color(0.56, 0.57, 0.55)
-	median_material.roughness = 0.88
+	median_material.albedo_color = Color(0.47, 0.48, 0.46)
+	median_material.roughness = 0.90
 	median.material = median_material
 	var median_instances := MultiMeshInstance3D.new()
 	median_instances.name = "HighwayConcreteMedian"
-	median_instances.multimesh = _make_segment_multimesh(median, start_distance, end_distance, 8.0, 0.38)
+	median_instances.multimesh = _make_segment_multimesh(median, start_distance, end_distance, 6.0, 0.30)
 	parent.add_child(median_instances)
+
+	# Yellow reflective hazard strips atop median every 36m
+	var hazard := BoxMesh.new()
+	hazard.size = Vector3(0.62, 0.10, 1.4)
+	var hazard_mat := StandardMaterial3D.new()
+	hazard_mat.albedo_color = Color(0.92, 0.68, 0.06)
+	hazard_mat.roughness = 0.42
+	hazard.material = hazard_mat
+	var hazard_mm := MultiMeshInstance3D.new()
+	hazard_mm.name = "HighwayMedianReflectors"
+	hazard_mm.multimesh = _make_segment_multimesh(hazard, start_distance, end_distance, 36.0, 0.66)
+	parent.add_child(hazard_mm)
+
+func _build_tunnel_and_bridge(parent: Node3D) -> void:
+	var arch_mat := StandardMaterial3D.new()
+	arch_mat.albedo_color = Color(0.40, 0.41, 0.39)
+	arch_mat.roughness = 0.88
+	var tile_mat := StandardMaterial3D.new()
+	tile_mat.albedo_color = Color(0.74, 0.72, 0.66)
+	tile_mat.roughness = 0.62
+
+	# Concrete Highway Arch Tunnel with earthen/rock portal berms (d = 2160..2260)
+	var rock_mat := _rock_material()
+	var d := 2160.0
+	while d <= 2256.0:
+		var pt := route.sample_baked(d, true)
+		var tan := _route_tangent(d)
+		var seg := Node3D.new()
+		seg.name = "TunnelSeg_%d" % int(d)
+		seg.position = pt
+		seg.basis = Basis.looking_at(tan, Vector3.UP)
+		parent.add_child(seg)
+
+		for side_x in [-9.2, 9.2]:
+			var wall := MeshInstance3D.new()
+			var wbox := BoxMesh.new()
+			wbox.size = Vector3(0.75, 5.4, 8.2)
+			wbox.material = tile_mat
+			wall.mesh = wbox
+			wall.position = Vector3(side_x, 2.6, 0.0)
+			seg.add_child(wall)
+
+			# Flanking rock hillside berm outside carriageway so tunnel blends into mountains
+			var berm := MeshInstance3D.new()
+			var bbox := BoxMesh.new()
+			bbox.size = Vector3(11.0, 7.2, 8.6)
+			bbox.material = rock_mat
+			berm.mesh = bbox
+			berm.position = Vector3(side_x + (5.2 if side_x > 0.0 else -5.2), 2.5, 0.0)
+			berm.rotation_degrees = Vector3(0.0, 0.0, -18.0 if side_x > 0.0 else 18.0)
+			seg.add_child(berm)
+
+		var roof := MeshInstance3D.new()
+		var rbox := BoxMesh.new()
+		rbox.size = Vector3(19.2, 1.1, 8.2)
+		rbox.material = arch_mat
+		roof.mesh = rbox
+		roof.position = Vector3(0.0, 5.6, 0.0)
+		seg.add_child(roof)
+
+		var top_berm := MeshInstance3D.new()
+		var tbox := BoxMesh.new()
+		tbox.size = Vector3(23.5, 1.2, 8.4)
+		tbox.material = rock_mat
+		top_berm.mesh = tbox
+		top_berm.position = Vector3(0.0, 6.45, 0.0)
+		seg.add_child(top_berm)
+
+		if int(d) % 24 == 0:
+			var lamp := OmniLight3D.new()
+			lamp.light_color = Color(1.0, 0.82, 0.52)
+			lamp.light_energy = 1.6
+			lamp.omni_range = 18.0
+			lamp.position = Vector3(0.0, 4.9, 0.0)
+			seg.add_child(lamp)
+		d += 8.0
+
+	# Highway Bridge Parapets & Piers (d = 1520..1620)
+	var bd := 1520.0
+	while bd <= 1620.0:
+		var pt := route.sample_baked(bd, true)
+		var tan := _route_tangent(bd)
+		var seg := Node3D.new()
+		seg.name = "BridgePier_%d" % int(bd)
+		seg.position = pt
+		seg.basis = Basis.looking_at(tan, Vector3.UP)
+		parent.add_child(seg)
+		for sx in [-8.2, 8.2]:
+			var pier := MeshInstance3D.new()
+			var pbox := BoxMesh.new()
+			pbox.size = Vector3(1.1, 10.0, 2.2)
+			pbox.material = arch_mat
+			pier.mesh = pbox
+			pier.position = Vector3(sx, -5.0, 0.0)
+			seg.add_child(pier)
+		bd += 25.0
 
 func _build_intersections() -> void:
 	var road_root := get_node("SplineRoad")
@@ -402,10 +584,10 @@ func _build_intersections() -> void:
 		branch_path.curve = branch
 		road_root.add_child(branch_path)
 		_add_road_surface(road_root, -ROAD_HALF_WIDTH, ROAD_HALF_WIDTH, _asphalt_material(), junction_name + "_Road", true)
-		_add_road_surface(road_root, -(ROAD_HALF_WIDTH + SHOULDER_WIDTH), -ROAD_HALF_WIDTH, _asphalt_material(), junction_name + "_ShoulderLeft", true)
-		_add_road_surface(road_root, ROAD_HALF_WIDTH, ROAD_HALF_WIDTH + SHOULDER_WIDTH, _asphalt_material(), junction_name + "_ShoulderRight", true)
-		_add_road_line(road_root, -ROAD_HALF_WIDTH + 0.18, 0.075, Color(0.88, 0.88, 0.83), 0.0, branch.get_baked_length(), junction_name + "_EdgeLeft")
-		_add_road_line(road_root, ROAD_HALF_WIDTH - 0.18, 0.075, Color(0.88, 0.88, 0.83), 0.0, branch.get_baked_length(), junction_name + "_EdgeRight")
+		_add_road_surface(road_root, -(ROAD_HALF_WIDTH + SHOULDER_WIDTH), -ROAD_HALF_WIDTH, _shoulder_material(), junction_name + "_ShoulderLeft", true)
+		_add_road_surface(road_root, ROAD_HALF_WIDTH, ROAD_HALF_WIDTH + SHOULDER_WIDTH, _shoulder_material(), junction_name + "_ShoulderRight", true)
+		_add_road_line(road_root, -ROAD_HALF_WIDTH + 0.18, 0.075, Color(0.90, 0.90, 0.85), 0.0, branch.get_baked_length(), junction_name + "_EdgeLeft")
+		_add_road_line(road_root, ROAD_HALF_WIDTH - 0.18, 0.075, Color(0.90, 0.90, 0.85), 0.0, branch.get_baked_length(), junction_name + "_EdgeRight")
 
 	var connector := Curve3D.new()
 	connector.bake_interval = 2.0
@@ -433,11 +615,11 @@ func _build_intersections() -> void:
 	route = connector
 	var connector_length := connector.get_baked_length()
 	_add_road_surface(road_root, -ROAD_HALF_WIDTH, ROAD_HALF_WIDTH, _asphalt_material(), "SideRoadConnector", true)
-	_add_road_surface(road_root, -(ROAD_HALF_WIDTH + SHOULDER_WIDTH), -ROAD_HALF_WIDTH, _asphalt_material(), "SideRoadShoulderLeft", true)
-	_add_road_surface(road_root, ROAD_HALF_WIDTH, ROAD_HALF_WIDTH + SHOULDER_WIDTH, _asphalt_material(), "SideRoadShoulderRight", true)
-	_add_road_line(road_root, -ROAD_HALF_WIDTH + 0.18, 0.075, Color(0.88, 0.88, 0.83), 0.0, connector_length, "SideRoadEdgeLeft")
-	_add_road_line(road_root, ROAD_HALF_WIDTH - 0.18, 0.075, Color(0.88, 0.88, 0.83), 0.0, connector_length, "SideRoadEdgeRight")
-	_add_road_line(road_root, 0.0, 0.055, Color(0.91, 0.91, 0.88), 4.0, connector_length, "SideRoadCenterline")
+	_add_road_surface(road_root, -(ROAD_HALF_WIDTH + SHOULDER_WIDTH), -ROAD_HALF_WIDTH, _shoulder_material(), "SideRoadShoulderLeft", true)
+	_add_road_surface(road_root, ROAD_HALF_WIDTH, ROAD_HALF_WIDTH + SHOULDER_WIDTH, _shoulder_material(), "SideRoadShoulderRight", true)
+	_add_road_line(road_root, -ROAD_HALF_WIDTH + 0.18, 0.075, Color(0.90, 0.90, 0.85), 0.0, connector_length, "SideRoadEdgeLeft")
+	_add_road_line(road_root, ROAD_HALF_WIDTH - 0.18, 0.075, Color(0.90, 0.90, 0.85), 0.0, connector_length, "SideRoadEdgeRight")
+	_add_road_line(road_root, 0.0, 0.055, Color(0.92, 0.92, 0.89), 4.0, connector_length, "SideRoadCenterline")
 	route = main_route
 
 func _side_road_point(main_route: Curve3D, distance: float, lateral_offset: float) -> Vector3:
@@ -450,6 +632,7 @@ func _side_road_point(main_route: Curve3D, distance: float, lateral_offset: floa
 
 func _build_settlement() -> void:
 	var paths := [
+		"res://assets/environment/generated/indian_dhaba_building.glb",
 		"res://assets/environment/building-a.glb",
 		"res://assets/environment/building-b.glb",
 		"res://assets/environment/building-c.glb"
@@ -457,31 +640,30 @@ func _build_settlement() -> void:
 	var scenes: Array[PackedScene] = []
 	for path in paths:
 		var scene := load(path) as PackedScene
-		if scene == null:
-			push_error("Required settlement building could not be loaded: " + path)
-			continue
-		scenes.append(scene)
+		if scene != null:
+			scenes.append(scene)
 	if scenes.is_empty():
 		return
 
 	var route_length := route.get_baked_length()
 	var building_index := 0
-	for station: float in [760.0, 900.0, 1250.0, 1380.0, 2640.0, 2780.0, 3150.0, 3290.0]:
+	for station: float in [680.0, 760.0, 840.0, 920.0, 1020.0, 1180.0, 1250.0, 2720.0, 2790.0, 2860.0, 2980.0, 3120.0, 3220.0, 3310.0]:
 		if station > route_length - 60.0:
 			continue
 		var point := route.sample_baked(station, true)
 		var tangent := _route_tangent(station)
 		var side := Vector3(-tangent.z, 0.0, tangent.x).normalized()
 		for side_sign: float in [-1.0, 1.0]:
-			var lateral := 26.0 + float((building_index % 3) * 12)
+			var lateral := 20.0 + float((building_index % 3) * 8)
 			var position := point + side * side_sign * lateral
 			var scene := scenes[building_index % scenes.size()]
 			var building := scene.instantiate()
-			building.name = "CountrysideBuilding"
+			building.name = "SettlementBuilding_%d" % building_index
 			building.position = position
-			building.position.y = _terrain_height(position.x, position.z)
+			building.position.y = _graded_terrain_height(position.x, position.z)
 			building.rotation.y = atan2(-tangent.x, -tangent.z) + (PI * 0.5 if side_sign > 0.0 else -PI * 0.5)
-			building.scale = Vector3.ONE * 1.45
+			if building_index % scenes.size() != 0:
+				building.scale = Vector3.ONE * 1.45
 			add_child(building)
 			building_index += 1
 
@@ -490,83 +672,150 @@ func _build_indian_landmarks() -> void:
 	landmarks.name = "IndianLandmarks"
 	add_child(landmarks)
 
-	# Petrol Pump near highway start (left shoulder)
-	var pump_dist := route.get_baked_length() * 0.5 + 85.0
-	var p_pos := route.sample_baked(pump_dist, true)
-	var p_tan := _route_tangent(pump_dist)
-	var p_side := Vector3(-p_tan.z, 0.0, p_tan.x).normalized()
-	var pump_root := Node3D.new()
-	pump_root.name = "IndianPetrolPump"
-	pump_root.position = p_pos - p_side * 14.5
-	pump_root.basis = Basis.looking_at(p_tan, Vector3.UP)
-	landmarks.add_child(pump_root)
+	# 1. Detailed Blender Petrol Station ahead of spawn
+	var pump_scene := load("res://assets/environment/generated/indian_petrol_station.glb") as PackedScene
+	if pump_scene != null:
+		var pump_dist := route.get_baked_length() * 0.5 + 88.0
+		var p_pos := route.sample_baked(pump_dist, true)
+		var p_tan := _route_tangent(pump_dist)
+		var p_side := Vector3(-p_tan.z, 0.0, p_tan.x).normalized()
+		var pump := pump_scene.instantiate()
+		pump.name = "IndianPetrolPump"
+		var loc := p_pos - p_side * 19.0
+		loc.y = _graded_terrain_height(loc.x, loc.z)
+		pump.position = loc
+		pump.basis = Basis.looking_at(p_tan, Vector3.UP)
+		landmarks.add_child(pump)
 
-	var canopy := MeshInstance3D.new()
-	var canopy_mesh := BoxMesh.new()
-	canopy_mesh.size = Vector3(11.0, 0.45, 16.0)
-	var canopy_mat := StandardMaterial3D.new()
-	canopy_mat.albedo_color = Color(0.82, 0.14, 0.14)
-	canopy_mat.roughness = 0.4
-	canopy_mesh.material = canopy_mat
-	canopy.mesh = canopy_mesh
-	canopy.position = Vector3(0.0, 4.4, 0.0)
-	pump_root.add_child(canopy)
+		var pump_light := OmniLight3D.new()
+		pump_light.light_color = Color(1.0, 0.94, 0.85)
+		pump_light.light_energy = 2.4
+		pump_light.omni_range = 24.0
+		pump_light.position = loc + Vector3.UP * 4.5
+		pump_light.visible = false
+		landmarks.add_child(pump_light)
+		_night_lights.append(pump_light)
 
-	for px in [-4.2, 4.2]:
-		for pz in [-5.5, 5.5]:
-			var pillar := MeshInstance3D.new()
-			var p_mesh := BoxMesh.new()
-			p_mesh.size = Vector3(0.45, 4.4, 0.45)
-			var p_mat := StandardMaterial3D.new()
-			p_mat.albedo_color = Color(0.9, 0.9, 0.92)
-			p_mesh.material = p_mat
-			pillar.mesh = p_mesh
-			pillar.position = Vector3(px, 2.2, pz)
-			pump_root.add_child(pillar)
+	# 2. Detailed Blender EV Supercharger Hub
+	var ev_scene := load("res://assets/environment/generated/indian_ev_hub.glb") as PackedScene
+	if ev_scene != null:
+		var ev_dist := route.get_baked_length() * 0.5 + 225.0
+		var e_pos := route.sample_baked(ev_dist, true)
+		var e_tan := _route_tangent(ev_dist)
+		var e_side := Vector3(-e_tan.z, 0.0, e_tan.x).normalized()
+		var ev_hub := ev_scene.instantiate()
+		ev_hub.name = "EVChargingStation"
+		var eloc := e_pos - e_side * 17.5
+		eloc.y = _graded_terrain_height(eloc.x, eloc.z)
+		ev_hub.position = eloc
+		ev_hub.basis = Basis.looking_at(e_tan, Vector3.UP)
+		landmarks.add_child(ev_hub)
 
-	# EV Charging Station further along route
-	var ev_dist := route.get_baked_length() * 0.5 + 220.0
-	var e_pos := route.sample_baked(ev_dist, true)
-	var e_tan := _route_tangent(ev_dist)
-	var e_side := Vector3(-e_tan.z, 0.0, e_tan.x).normalized()
-	var ev_root := Node3D.new()
-	ev_root.name = "EVChargingStation"
-	ev_root.position = e_pos - e_side * 13.5
-	ev_root.basis = Basis.looking_at(e_tan, Vector3.UP)
-	landmarks.add_child(ev_root)
+		var ev_light := OmniLight3D.new()
+		ev_light.light_color = Color(0.55, 1.0, 0.88)
+		ev_light.light_energy = 1.8
+		ev_light.omni_range = 20.0
+		ev_light.position = eloc + Vector3.UP * 3.8
+		ev_light.visible = false
+		landmarks.add_child(ev_light)
+		_night_lights.append(ev_light)
 
-	var ev_canopy := MeshInstance3D.new()
-	var ev_mesh := BoxMesh.new()
-	ev_mesh.size = Vector3(8.5, 0.35, 12.0)
-	var ev_mat := StandardMaterial3D.new()
-	ev_mat.albedo_color = Color(0.08, 0.58, 0.48)
-	ev_mat.roughness = 0.35
-	ev_mesh.material = ev_mat
-	ev_canopy.mesh = ev_mesh
-	ev_canopy.position = Vector3(0.0, 3.8, 0.0)
-	ev_root.add_child(ev_canopy)
+	# 3. Overhead Indian Expressway Gantries (including one prominently ahead of spawn)
+	var gantry_scene := load("res://assets/environment/generated/indian_highway_gantry.glb") as PackedScene
+	if gantry_scene != null:
+		for g_dist in [1380.0, 2048.0, 2580.0]:
+			var gp := route.sample_baked(g_dist, true)
+			var gt := _route_tangent(g_dist)
+			var gantry := gantry_scene.instantiate()
+			gantry.name = "HighwayGantry_%d" % int(g_dist)
+			gantry.position = gp
+			gantry.basis = Basis.looking_at(gt, Vector3.UP)
+			landmarks.add_child(gantry)
 
-func _build_roadside_foliage() -> void:
-	var tree_scene := load("res://assets/environment/tree.glb") as PackedScene
-	if tree_scene == null:
-		return
-	var sample_tree := tree_scene.instantiate()
-	var tree_mesh: Mesh = null
-	var queue: Array[Node] = [sample_tree]
+	# 4. Expressway & Urban Streetlights with Night Illumination
+	var pole_mesh := CylinderMesh.new()
+	pole_mesh.top_radius = 0.07
+	pole_mesh.bottom_radius = 0.11
+	pole_mesh.height = 7.4
+	var pole_mat := StandardMaterial3D.new()
+	pole_mat.albedo_color = Color(0.45, 0.48, 0.50)
+	pole_mat.metallic = 0.75
+	pole_mat.roughness = 0.35
+	pole_mesh.material = pole_mat
+	var arm_mesh := BoxMesh.new()
+	arm_mesh.size = Vector3(2.8, 0.12, 0.12)
+	arm_mesh.material = pole_mat
+	var bulb_mat := StandardMaterial3D.new()
+	bulb_mat.albedo_color = Color(1.0, 0.9, 0.7)
+	bulb_mat.emission_enabled = true
+	bulb_mat.emission = Color(1.0, 0.78, 0.44)
+	bulb_mat.emission_energy_multiplier = 2.0
+
+	var pole_transforms: Array[Transform3D] = []
+	var arm_transforms: Array[Transform3D] = []
+	var light_index := 0
+	var d := 1340.0
+	while d <= 2660.0:
+		var pt := route.sample_baked(d, true)
+		var tan := _route_tangent(d)
+		var b := Basis.looking_at(tan, Vector3.UP)
+		pole_transforms.append(Transform3D(b, pt + Vector3.UP * 3.7))
+		arm_transforms.append(Transform3D(b, pt + Vector3.UP * 7.35))
+		if light_index % 2 == 0:
+			var sl := OmniLight3D.new()
+			sl.light_color = Color(1.0, 0.80, 0.48)
+			sl.light_energy = 2.2
+			sl.omni_range = 24.0
+			sl.position = pt + Vector3.UP * 6.9
+			sl.visible = false
+			landmarks.add_child(sl)
+			_night_lights.append(sl)
+		light_index += 1
+		d += 45.0
+
+	for cfg in [[pole_mesh, pole_transforms, "StreetlightPoles"], [arm_mesh, arm_transforms, "StreetlightArms"]]:
+		var mm := MultiMesh.new()
+		mm.transform_format = MultiMesh.TRANSFORM_3D
+		mm.mesh = cfg[0]
+		var arr: Array[Transform3D] = cfg[1]
+		mm.instance_count = arr.size()
+		for i in range(arr.size()):
+			mm.set_instance_transform(i, arr[i])
+		var mmi := MultiMeshInstance3D.new()
+		mmi.name = cfg[2]
+		mmi.multimesh = mm
+		landmarks.add_child(mmi)
+
+func _extract_first_mesh(scene_path: String) -> Mesh:
+	var scene := load(scene_path) as PackedScene
+	if scene == null:
+		return null
+	var root_node := scene.instantiate()
+	var queue: Array[Node] = [root_node]
+	var found: Mesh = null
 	while not queue.is_empty():
 		var n: Node = queue.pop_front()
 		if n is MeshInstance3D and (n as MeshInstance3D).mesh != null:
-			tree_mesh = (n as MeshInstance3D).mesh
+			found = (n as MeshInstance3D).mesh
 			break
 		for c in n.get_children():
 			queue.append(c)
-	sample_tree.queue_free()
-	if tree_mesh == null:
-		return
+	root_node.free()
+	return found
+
+func _build_roadside_foliage() -> void:
+	var canopy_mesh := _extract_first_mesh("res://assets/environment/generated/indian_tree_canopy.glb")
+	if canopy_mesh == null:
+		canopy_mesh = _extract_first_mesh("res://assets/environment/tree.glb")
+	var palm_mesh := _extract_first_mesh("res://assets/environment/generated/indian_palm_tree.glb")
+	var grass_mesh := _extract_first_mesh("res://assets/environment/generated/grass_tuft.glb")
 
 	var rng := RandomNumberGenerator.new()
 	rng.seed = 90210
-	var transforms: Array[Transform3D] = []
+	var canopy_xforms: Array[Transform3D] = []
+	var palm_xforms: Array[Transform3D] = []
+	var grass_xforms: Array[Transform3D] = []
+
 	var total_len := route.get_baked_length()
 	var d := 20.0
 	while d < total_len - 20.0:
@@ -574,22 +823,51 @@ func _build_roadside_foliage() -> void:
 		var tan := _route_tangent(d)
 		var side := Vector3(-tan.z, 0.0, tan.x).normalized()
 		for s in [-1.0, 1.0]:
-			var offset: float = float(s) * rng.randf_range(15.0, 34.0)
-			var pos: Vector3 = pt + side * offset
-			pos.y = _terrain_height(pos.x, pos.z) - 0.15
-			var sc := rng.randf_range(1.25, 2.25)
-			var b := Basis(Vector3.UP, rng.randf_range(0.0, TAU)).scaled(Vector3.ONE * sc)
-			transforms.append(Transform3D(b, pos))
-		d += 28.0
+			var base_lat := 12.5 if (d >= 1320.0 and d <= 2680.0) else 9.5
+			# Canopy trees & scattered woodland depth
+			var offset := float(s) * (base_lat + rng.randf_range(4.0, 32.0))
+			var pos := pt + side * offset
+			pos.y = _graded_terrain_height(pos.x, pos.z) - 0.15
+			var sc := rng.randf_range(0.92, 1.55)
+			canopy_xforms.append(Transform3D(Basis(Vector3.UP, rng.randf_range(0.0, TAU)).scaled(Vector3.ONE * sc), pos))
 
+			# Second row deeper trees
+			if rng.randf() < 0.72:
+				var deep_pos := pt + side * (float(s) * (base_lat + rng.randf_range(34.0, 75.0)))
+				deep_pos.y = _graded_terrain_height(deep_pos.x, deep_pos.z) - 0.2
+				canopy_xforms.append(Transform3D(Basis(Vector3.UP, rng.randf_range(0.0, TAU)).scaled(Vector3.ONE * rng.randf_range(1.0, 1.8)), deep_pos))
+
+			# Grass tufts near road embankment
+			for _g in range(2):
+				var g_pos := pt + side * (float(s) * (base_lat + rng.randf_range(0.6, 8.5))) + tan * rng.randf_range(-8.0, 8.0)
+				g_pos.y = _graded_terrain_height(g_pos.x, g_pos.z) - 0.05
+				grass_xforms.append(Transform3D(Basis(Vector3.UP, rng.randf_range(0.0, TAU)).scaled(Vector3.ONE * rng.randf_range(0.85, 1.5)), g_pos))
+
+		# Highway median & urban avenue palms
+		if palm_mesh != null and int(d) % 36 == 0:
+			if d >= 1340.0 and d <= 2640.0 and (d < 2140.0 or d > 2280.0):
+				palm_xforms.append(Transform3D(Basis(Vector3.UP, rng.randf_range(0.0, TAU)).scaled(Vector3.ONE * 0.95), pt + Vector3.UP * 0.45))
+			else:
+				var palm_pos := pt - side * rng.randf_range(10.5, 14.0)
+				palm_pos.y = _graded_terrain_height(palm_pos.x, palm_pos.z) - 0.1
+				palm_xforms.append(Transform3D(Basis(Vector3.UP, rng.randf_range(0.0, TAU)).scaled(Vector3.ONE * 1.05), palm_pos))
+		d += 18.0
+
+	_add_multimesh("InstancedRoadsideTrees", canopy_mesh, canopy_xforms)
+	_add_multimesh("InstancedPalmTrees", palm_mesh, palm_xforms)
+	_add_multimesh("InstancedGrassTufts", grass_mesh, grass_xforms)
+
+func _add_multimesh(node_name: String, mesh: Mesh, transforms: Array[Transform3D]) -> void:
+	if mesh == null or transforms.is_empty():
+		return
 	var mm := MultiMesh.new()
 	mm.transform_format = MultiMesh.TRANSFORM_3D
-	mm.mesh = tree_mesh
+	mm.mesh = mesh
 	mm.instance_count = transforms.size()
 	for i in range(transforms.size()):
 		mm.set_instance_transform(i, transforms[i])
 	var mmi := MultiMeshInstance3D.new()
-	mmi.name = "InstancedRoadsideTrees"
+	mmi.name = node_name
 	mmi.multimesh = mm
 	add_child(mmi)
 
@@ -598,7 +876,7 @@ func _build_reflection_probe() -> void:
 	probe.name = "RoadsideReflectionProbe"
 	probe.position = route.sample_baked(ROUTE_LENGTH * 0.5, true)
 	probe.position.y += 4.0
-	probe.size = Vector3(64.0, 24.0, 64.0)
+	probe.size = Vector3(84.0, 28.0, 84.0)
 	probe.update_mode = ReflectionProbe.UPDATE_ONCE
 	probe.origin_offset = Vector3(0.0, 1.5, 0.0)
 	add_child(probe)
@@ -608,15 +886,25 @@ func _asphalt_material() -> StandardMaterial3D:
 	material.albedo_texture = load("res://assets/materials/asphalt/Asphalt013_1K-JPG_Color.jpg")
 	material.normal_enabled = true
 	material.normal_texture = load("res://assets/materials/asphalt/Asphalt013_1K-JPG_NormalGL.jpg")
-	material.normal_scale = 1.25
+	material.normal_scale = 1.35
 	material.roughness_texture = load("res://assets/materials/asphalt/Asphalt013_1K-JPG_Roughness.jpg")
 	material.heightmap_enabled = true
 	material.heightmap_texture = load("res://assets/materials/asphalt/Asphalt013_1K-JPG_Displacement.jpg")
 	material.heightmap_scale = 0.012
 	material.roughness = 0.89
 	material.texture_filter = BaseMaterial3D.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS_ANISOTROPIC
-	material.albedo_color = Color(0.62, 0.64, 0.66).lerp(Color(0.32, 0.35, 0.38), _road_wetness)
+	material.albedo_color = Color(0.76, 0.78, 0.80).lerp(Color(0.36, 0.39, 0.43), _road_wetness)
 	_asphalt_materials.append(material)
+	return material
+
+func _shoulder_material() -> StandardMaterial3D:
+	var material := StandardMaterial3D.new()
+	material.albedo_texture = load("res://assets/materials/asphalt/Asphalt013_1K-JPG_Color.jpg")
+	material.normal_enabled = true
+	material.normal_texture = load("res://assets/materials/asphalt/Asphalt013_1K-JPG_NormalGL.jpg")
+	material.roughness = 0.94
+	material.albedo_color = Color(0.55, 0.54, 0.50)
+	material.texture_filter = BaseMaterial3D.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS_ANISOTROPIC
 	return material
 
 func _add_road_surface(parent: Node3D, left: float, right: float, material: Material, surface_name: String, collision: bool, start_distance: float = 0.0, end_distance: float = -1.0) -> void:
@@ -711,25 +999,25 @@ func _build_guardrails(parent: Node3D, route_length: float) -> void:
 	var post_mesh := BoxMesh.new()
 	post_mesh.size = Vector3(0.13, 0.85, 0.13)
 	var rail_mesh := BoxMesh.new()
-	rail_mesh.size = Vector3(0.14, 0.22, 8.0)
+	rail_mesh.size = Vector3(0.14, 0.22, 8.2)
 	var rail_material := StandardMaterial3D.new()
-	rail_material.albedo_color = Color(0.43, 0.46, 0.45)
-	rail_material.metallic = 0.72
-	rail_material.roughness = 0.36
+	rail_material.albedo_color = Color(0.55, 0.58, 0.60)
+	rail_material.metallic = 0.78
+	rail_material.roughness = 0.34
 	rail_mesh.material = rail_material
 	post_mesh.material = rail_material
 	for side_sign: float in [-1.0, 1.0]:
 		var posts := MultiMeshInstance3D.new()
 		posts.name = "GuardrailPosts"
-		posts.multimesh = _make_guardrail_multimesh(post_mesh, side_sign, 8.0, route_length, 0.48)
+		posts.multimesh = _make_guardrail_multimesh(post_mesh, side_sign, 8.0, route_length, 0.44, false)
 		parent.add_child(posts)
-		for height: float in [0.72, 1.02]:
+		for height: float in [0.68, 0.96]:
 			var rail := MultiMeshInstance3D.new()
 			rail.name = "GuardrailBeam"
-			rail.multimesh = _make_guardrail_multimesh(rail_mesh, side_sign, 8.0, route_length, height)
+			rail.multimesh = _make_guardrail_multimesh(rail_mesh, side_sign, 8.0, route_length, height, true)
 			parent.add_child(rail)
 
-func _make_guardrail_multimesh(mesh: Mesh, side_sign: float, spacing: float, route_length: float, height: float) -> MultiMesh:
+func _make_guardrail_multimesh(mesh: Mesh, side_sign: float, spacing: float, route_length: float, height: float, follow_slope: bool) -> MultiMesh:
 	var count := int(floor(route_length / spacing)) + 1
 	var multimesh := MultiMesh.new()
 	multimesh.transform_format = MultiMesh.TRANSFORM_3D
@@ -740,11 +1028,14 @@ func _make_guardrail_multimesh(mesh: Mesh, side_sign: float, spacing: float, rou
 		var point := route.sample_baked(distance, true)
 		var tangent := _route_tangent(distance)
 		var side := Vector3(-tangent.z, 0.0, tangent.x).normalized()
-		var outer_road_width := 9.55 if distance >= 1320.0 and distance <= 2680.0 else ROAD_HALF_WIDTH + SHOULDER_WIDTH + 0.65
+		var outer_road_width := 9.45 if distance >= 1320.0 and distance <= 2680.0 else ROAD_HALF_WIDTH + SHOULDER_WIDTH + 0.55
 		var position := point + side * side_sign * outer_road_width
 		position.y += height
-		var yaw := atan2(-tangent.x, -tangent.z)
-		var basis := Basis(Vector3.UP, yaw)
+		var basis: Basis
+		if follow_slope:
+			basis = Basis.looking_at(tangent, Vector3.UP)
+		else:
+			basis = Basis(Vector3.UP, atan2(-tangent.x, -tangent.z))
 		multimesh.set_instance_transform(index, Transform3D(basis, position))
 	return multimesh
 
@@ -758,9 +1049,9 @@ func _make_segment_multimesh(mesh: Mesh, start_distance: float, end_distance: fl
 		var distance := start_distance + float(index) * spacing
 		var point := route.sample_baked(distance, true)
 		var tangent := _route_tangent(distance)
-		var yaw := atan2(-tangent.x, -tangent.z)
+		var basis := Basis.looking_at(tangent, Vector3.UP)
 		var position := point + Vector3.UP * height
-		multimesh.set_instance_transform(index, Transform3D(Basis(Vector3.UP, yaw), position))
+		multimesh.set_instance_transform(index, Transform3D(basis, position))
 	return multimesh
 
 func _route_tangent(distance: float) -> Vector3:
@@ -792,45 +1083,3 @@ func _build_surface_mesh(vertices: PackedVector3Array, normals: PackedVector3Arr
 	if material != null:
 		tangent_mesh.surface_set_material(0, material)
 	return tangent_mesh
-
-func _build_roadside() -> void:
-	var tree_scene := load("res://assets/environment/tree.glb") as PackedScene
-	if tree_scene == null:
-		push_error("Required roadside tree asset could not be loaded.")
-		return
-	var prototype := tree_scene.instantiate()
-	var mesh_nodes := prototype.find_children("*", "MeshInstance3D", true, false)
-	var source_meshes: Array[Mesh] = []
-	for node in mesh_nodes:
-		var mesh_instance := node as MeshInstance3D
-		if mesh_instance.mesh != null:
-			source_meshes.append(mesh_instance.mesh)
-	if source_meshes.is_empty():
-		push_error("Roadside tree asset contains no mesh instances.")
-		prototype.free()
-		return
-
-	var placements: Array[Transform3D] = []
-	for distance in range(30, int(route.get_baked_length()) - 30, 38):
-		var point := route.sample_baked(float(distance), true)
-		var tangent := _route_tangent(float(distance))
-		var side := Vector3(-tangent.z, 0.0, tangent.x).normalized()
-		for side_sign: float in [-1.0, 1.0]:
-			var lateral := ROAD_HALF_WIDTH + SHOULDER_WIDTH + 12.0 + float((distance / 38) % 4) * 5.0
-			var position := point + side * side_sign * lateral
-			position.y = _terrain_height(position.x, position.z)
-			var yaw := float((distance * 11) % 628) / 100.0
-			placements.append(Transform3D(Basis(Vector3.UP, yaw).scaled(Vector3.ONE * 1.8), position))
-
-	for mesh in source_meshes:
-		var multimesh := MultiMesh.new()
-		multimesh.transform_format = MultiMesh.TRANSFORM_3D
-		multimesh.mesh = mesh
-		multimesh.instance_count = placements.size()
-		for index in range(placements.size()):
-			multimesh.set_instance_transform(index, placements[index])
-		var trees := MultiMeshInstance3D.new()
-		trees.name = "InstancedRoadsideTrees"
-		trees.multimesh = multimesh
-		add_child(trees)
-	prototype.free()
