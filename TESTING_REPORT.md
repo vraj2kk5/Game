@@ -2,8 +2,8 @@
 
 ## Godot 4.5 current-branch verification
 - Godot editor scan: **PASS**.
-- Structural and physics validation (`godot-project/tests/run_validation.gd`): **PASS**. The generated route measured 4,024.79 m; road and terrain collision/PBR checks, clearcoat-enabled paint surfaces on all three vehicle definitions, forward acceleration direction, braking, handbrake, wet grip, and both direction-change interlocks passed.
-- Braking calibration: sports coupe 100–0 km/h 51.21 m/4.03 s and 60–0 19.67 m; SUV 51.35 m/4.03 s and 19.58 m; EV sedan 51.46 m/4.03 s and 19.59 m. At 60–0, reduced-grip wet-mode stopping distances were 28.84 m, 28.65 m, and 28.76 m respectively. Progressive 100–0 stops were 58.00–58.22 m. These are headless physics measurements, not FPS or visual-quality results.
+- Structural and physics validation (`godot-project/tests/run_validation.gd`): **PASS**. The main spline measures 4,033.07 m; two cross-streets and a connector form a 6,576.11 m connected road network. Road collision ray checks passed at 126 main-route and 78 auxiliary-route samples. A vehicle accelerated on the side-road connector to 4.35 m/s with all four wheels contacting the road; terrain collision/PBR, all three vehicle definitions, clearcoat-enabled paint, braking, handbrake, wet grip, and direction-change interlocks passed.
+- Braking calibration: sports coupe 100–0 km/h 50.61 m/3.93 s and 60–0 19.22 m; SUV 50.78 m/3.93 s and 19.24 m; EV sedan 51.02 m/3.93 s and 19.18 m. At 60–0, reduced-grip wet-mode stopping distances were 27.75 m, 27.60 m, and 27.69 m respectively. Progressive 100–0 stops were 57.10–57.23 m. These are headless physics measurements, not FPS or visual-quality results.
 - Screenshot capture now waits for `RenderingServer.frame_post_draw`, supports F12 and debug command-line capture, and writes to `user://diagnostics`; actual graphical capture remains unverified.
 - Main-scene headless run (`--quit-after 300`): **PASS**.
 - Local asset pipeline: **PASS**, 37 assets validated.

@@ -78,6 +78,9 @@ func validate_generated_world() -> void:
 	var ray_query := PhysicsRayQueryParameters3D.create(ray_origin, ray_origin - Vector3.UP * 16.0)
 	var road_hit: Dictionary = world_builder.get_world_3d().direct_space_state.intersect_ray(ray_query)
 	check(not road_hit.is_empty() and road_hit.collider == asphalt_body, "Road collision was not raycastable at the spawn point.")
+	var main_road_collision_samples := _validate_curve_road_collisions(world_builder, world_builder.route, "main route")
+	check(main_road_collision_samples >= 100, "Main route collision was not sampled across its full length.")
+	print("MAIN_ROAD_COLLISION_SAMPLES: ", main_road_collision_samples)
 	var terrain := world_builder.get_node_or_null("HeightfieldTerrain") as StaticBody3D
 	var terrain_collision := terrain.get_node_or_null("TerrainCollision") as CollisionShape3D if terrain != null else null
 	check(terrain_collision != null and terrain_collision.shape != null, "Heightfield terrain has no collision.")
@@ -100,13 +103,55 @@ func validate_generated_world() -> void:
 	check(reflections != null, "Roadside reflection probe was not generated.")
 	check(world_builder.get_node_or_null("SplineRoad/HighwayConcreteMedian") is MultiMeshInstance3D, "Divided highway section was not generated.")
 	var intersection_count := 0
-	for child in world_builder.get_node("SplineRoad").get_children():
+	var road_root: Node3D = world_builder.get_node("SplineRoad")
+	for child in road_root.get_children():
 		if child.name.ends_with("_Road") and child.name.begins_with("Intersection_"):
 			intersection_count += 1
 	check(intersection_count == 2, "Connected side-road intersections were not generated.")
+	check(world_builder.auxiliary_routes.size() == 3, "Side-road curves are missing from the connected road network.")
+	var auxiliary_collision_samples := 0
+	var road_network_length := route_length
+	for index in range(world_builder.auxiliary_routes.size()):
+		var auxiliary_route: Curve3D = world_builder.auxiliary_routes[index]
+		var collision_samples := _validate_curve_road_collisions(world_builder, auxiliary_route, "auxiliary route %d" % index)
+		check(collision_samples > 0, "Auxiliary route collision was not validated.")
+		auxiliary_collision_samples += collision_samples
+		road_network_length += auxiliary_route.get_baked_length()
+	print("AUXILIARY_ROAD_COLLISION_SAMPLES: ", auxiliary_collision_samples)
+	print("DRIVABLE_NETWORK_LENGTH_M: ", road_network_length)
+	check(road_network_length >= 5000.0, "Connected drivable road network is shorter than 5 km.")
+	var connector_path := road_root.get_node_or_null("SideRoadConnector_Path") as Path3D
+	var first_junction_path := road_root.get_node_or_null("Intersection_1100_Path") as Path3D
+	var second_junction_path := road_root.get_node_or_null("Intersection_2920_Path") as Path3D
+	check(connector_path != null and first_junction_path != null and second_junction_path != null, "Connected side-road paths are missing.")
+	if connector_path != null and first_junction_path != null and second_junction_path != null:
+		var connector_start := connector_path.curve.sample_baked(0.0, true)
+		var connector_end := connector_path.curve.sample_baked(connector_path.curve.get_baked_length(), true)
+		var first_branch_end := first_junction_path.curve.get_point_position(first_junction_path.curve.get_point_count() - 1)
+		var second_branch_end := second_junction_path.curve.get_point_position(second_junction_path.curve.get_point_count() - 1)
+		check(connector_start.distance_to(first_branch_end) < 0.1, "Side-road connector does not meet the first junction.")
+		check(connector_end.distance_to(second_branch_end) < 0.1, "Side-road connector does not meet the second junction.")
+		check(connector_path.curve.get_baked_length() >= 1600.0, "Connected side-road loop is too short.")
 	world_builder.set_night_mode(true)
 	check(world_builder.world_environment.environment.sky == world_builder.night_sky, "Night lighting did not switch.")
 	world_builder.set_night_mode(false)
+
+func _validate_curve_road_collisions(world_builder: WorldBuilder, curve: Curve3D, route_name: String) -> int:
+	var road_root: Node3D = world_builder.get_node("SplineRoad")
+	var sample_count := int(ceil(curve.get_baked_length() / 32.0))
+	var checked_samples := 0
+	for sample_index in range(1, sample_count):
+		var distance := curve.get_baked_length() * float(sample_index) / float(sample_count)
+		var point := curve.sample_baked(distance, true)
+		var query := PhysicsRayQueryParameters3D.create(point + Vector3.UP * 8.0, point - Vector3.UP * 12.0)
+		var hit := world_builder.get_world_3d().direct_space_state.intersect_ray(query)
+		if hit.is_empty() or not hit.collider is StaticBody3D or hit.collider.get_parent() != road_root:
+			var hit_name := "no collider" if hit.is_empty() else String(hit.collider.name)
+			var hit_y: float = float(hit.position.y) if not hit.is_empty() else 0.0
+			check(false, "Road collision was missing along %s at %.1f m (ray hit %s at y=%.2f, curve y=%.2f)." % [route_name, distance, hit_name, hit_y, point.y])
+			return 0
+		checked_samples += 1
+	return checked_samples
 
 func validate_vehicle_fleet(world_builder: WorldBuilder) -> void:
 	var definitions := VehicleRegistry.all_definitions()
@@ -261,6 +306,7 @@ func validate_vehicle() -> void:
 	check(forward_speed_after_acceleration > 3.0, "Forward throttle moved the vehicle in reverse.")
 	check(speed_after_braking < speed_before_braking, "Vehicle brakes did not reduce speed.")
 	await validate_direction_change_interlock(vehicle)
+	await validate_auxiliary_road_driving(vehicle, world_builder)
 	vehicle.reset_to_route()
 	check(vehicle.global_position.distance_to(world_builder.get_start_position()) < 2.0, "Vehicle reset did not return it to the route.")
 	var camera_rig = load("res://scripts/cameras/CameraRig.gd").new()
@@ -272,6 +318,32 @@ func validate_vehicle() -> void:
 	var forward: Vector3 = -vehicle.global_transform.basis.z
 	var camera_offset: Vector3 = camera_rig.chase.global_position - vehicle.global_position
 	check(camera_offset.dot(forward) < 0.0, "Chase camera was placed in front of the vehicle.")
+
+func validate_auxiliary_road_driving(vehicle: VehicleController, world_builder: WorldBuilder) -> void:
+	if world_builder.auxiliary_routes.size() < 3:
+		check(false, "Connected side-road loop is not available for the vehicle drive test.")
+		return
+	var connector: Curve3D = world_builder.auxiliary_routes[2]
+	var test_distance := connector.get_baked_length() * 0.5
+	var road_position := connector.sample_baked(test_distance, true)
+	var tangent := (connector.sample_baked(test_distance + 2.0, true) - connector.sample_baked(test_distance - 2.0, true)).normalized()
+	vehicle.global_position = road_position + Vector3.UP * 0.025
+	vehicle.global_basis = Basis.looking_at(tangent, Vector3.UP)
+	vehicle.linear_velocity = Vector3.ZERO
+	vehicle.angular_velocity = Vector3.ZERO
+	vehicle.sleeping = false
+	for _frame in range(8):
+		await physics_frame
+	check(_contacted_wheels(vehicle) >= 2, "Vehicle did not make wheel contact on the connected side road.")
+	Input.action_press("accelerate")
+	for _frame in range(60):
+		await physics_frame
+	Input.action_release("accelerate")
+	var connector_speed := _forward_speed(vehicle)
+	var contact_count := _contacted_wheels(vehicle)
+	print("CONNECTOR_DRIVE_SPEED_MPS: ", connector_speed, " WHEELS_IN_CONTACT: ", contact_count)
+	check(connector_speed > 3.0, "Vehicle could not drive on the connected side road.")
+	check(contact_count >= 2 and vehicle.global_position.y > road_position.y - 3.0, "Vehicle lost road contact on the connected side road.")
 
 func validate_direction_change_interlock(vehicle: VehicleController) -> void:
 	vehicle.reset_to_route()

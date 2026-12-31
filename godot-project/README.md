@@ -1,7 +1,7 @@
 # APEX HORIZON — Godot Driving Prototype
 
 ## Native engine
-This branch uses Godot 4.5 and the Compatibility rendering backend. The Godot scene generates a roughly 4 km Curve3D/Path3D route, two road junctions, a divided multi-lane section, a noise-based heightfield with matching collision, local ambientCG PBR ground/asphalt/rock textures, and a Poly Haven daylight HDRI. The legacy screenshots are from an earlier blockout and do not demonstrate this updated scene.
+This branch uses Godot 4.5 and the Compatibility rendering backend. The Godot scene generates a 4.03 km Curve3D/Path3D main route with a connected side-road loop for 6.58 km total, a divided multi-lane section, and a noise-based heightfield with matching collision. The road and terrain use local ambientCG PBR textures and a Poly Haven daylight HDRI. The legacy screenshots are from an earlier blockout and do not demonstrate this updated scene.
 
 ## Launch
 1. Install Godot 4.5.

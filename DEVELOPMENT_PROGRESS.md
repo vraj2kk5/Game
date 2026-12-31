@@ -6,7 +6,8 @@
 - [x] Godot 4.5 route, heightfield terrain, local CC0 PBR maps, three CC0 vehicle definitions, and procedural engine audio are integrated.
 - [x] Corrected drivetrain force direction so positive throttle moves the car along its route heading; added physics regressions for forward/reverse interlocks.
 - [x] Fixed body-level braking being reset to zero after wheel brake values were assigned; calibrated service brakes per vehicle and verified 100–0, 60–0, progressive, handbrake, and reduced-grip wet stops.
-- [x] Headless validation passes for the 4,024.79 m route, vehicle fleet, forward driving, braking, reset, and both direction changes.
+- [x] Densified the road splines to follow heightfield elevations, connected both side-road junctions with a 6,576.11 m network, and verified 204 road collision samples plus a four-wheel side-road driving test.
+- [x] Headless validation passes for the 4,033.07 m main route, vehicle fleet, forward driving, braking, reset, and both direction changes.
 - [x] Added F12/debug-command viewport capture after `RenderingServer.frame_post_draw`, saving to `user://diagnostics`; graphical capture has not yet been exercised.
 - [x] Added an F3 debug overlay for observed FPS/frame times, draw calls, and renderer-reported video memory; graphical measurements have not yet been recorded.
 - [x] Main scene completed a 300-frame headless run; the asset pipeline validated 37 local assets.

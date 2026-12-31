@@ -8,6 +8,7 @@
 - Added visible wet-road material/grip toggle and F12/debug-command screenshot capture after rendered frames, saved under `user://diagnostics`.
 - Configured a clearcoat layer on the licensed vehicle models' customizable paint surfaces while preserving their imported PBR materials.
 - Added an F3 debug overlay for live performance sampling without claiming unmeasured graphical results.
+- Connected the two side-road junctions with a spline frontage loop and densified route elevations after collision sampling found sections buried beneath the heightfield.
 
 ## 2026-12-31 — Phase 8-9 verification pass
 - Restored Vitest jsdom/localStorage test infrastructure.

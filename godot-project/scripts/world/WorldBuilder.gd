@@ -2,7 +2,8 @@ extends Node3D
 class_name WorldBuilder
 
 const ROUTE_LENGTH := 4000.0
-const ROUTE_STEP := 80.0
+const ROUTE_STEP := 20.0
+const ROAD_TERRAIN_CLEARANCE := 0.85
 const ROAD_HALF_WIDTH := 3.55
 const SHOULDER_WIDTH := 1.8
 const TERRAIN_HALF_WIDTH := 420.0
@@ -11,6 +12,7 @@ const TERRAIN_STEP := 20.0
 const ROAD_SAMPLE_STEP := 4.0
 
 var route: Curve3D
+var auxiliary_routes: Array[Curve3D] = []
 var terrain_noise := FastNoiseLite.new()
 var ridge_noise := FastNoiseLite.new()
 var world_environment: WorldEnvironment
@@ -214,7 +216,7 @@ func _build_route() -> void:
 		var station := float(index) * ROUTE_STEP
 		var x := 42.0 * sin(station * 0.0018) + 14.0 * sin(station * 0.005)
 		var z := ROUTE_LENGTH * 0.5 - station
-		points.append(Vector3(x, _terrain_height(x, z) + 0.65, z))
+		points.append(Vector3(x, _terrain_height(x, z) + ROAD_TERRAIN_CLEARANCE, z))
 
 	for index in range(points.size()):
 		var tangent: Vector3
@@ -276,17 +278,20 @@ func _build_highway_section(parent: Node3D) -> void:
 func _build_intersections() -> void:
 	var road_root := get_node("SplineRoad")
 	var main_route := route
+	auxiliary_routes.clear()
 	for station: float in [1100.0, 2920.0]:
 		var center: Vector3 = main_route.sample_baked(station, true)
-		var tangent := _route_tangent(station)
+		var tangent := _curve_tangent(main_route, station)
 		var side := Vector3(-tangent.z, 0.0, tangent.x).normalized()
 		var branch := Curve3D.new()
 		branch.bake_interval = 2.0
 		var branch_points: Array[Vector3] = []
-		for lateral: float in [-180.0, 0.0, 180.0]:
+		var lateral := -180.0
+		while lateral <= 180.0:
 			var position: Vector3 = center + side * lateral
-			position.y = lerpf(center.y, _terrain_height(position.x, position.z) + 0.65, absf(lateral) / 180.0) + 0.025
+			position.y = center.y if is_zero_approx(lateral) else _terrain_height(position.x, position.z) + ROAD_TERRAIN_CLEARANCE
 			branch_points.append(position)
+			lateral += 20.0
 		for index in range(branch_points.size()):
 			var tangent_vector: Vector3
 			if index == 0:
@@ -296,14 +301,59 @@ func _build_intersections() -> void:
 			else:
 				tangent_vector = (branch_points[index + 1] - branch_points[index - 1]) * 0.5
 			branch.add_point(branch_points[index], -tangent_vector / 3.0, tangent_vector / 3.0)
+		auxiliary_routes.append(branch)
 		route = branch
 		var junction_name := "Intersection_%d" % int(station)
+		var branch_path := Path3D.new()
+		branch_path.name = junction_name + "_Path"
+		branch_path.curve = branch
+		road_root.add_child(branch_path)
 		_add_road_surface(road_root, -ROAD_HALF_WIDTH, ROAD_HALF_WIDTH, _asphalt_material(), junction_name + "_Road", true)
 		_add_road_surface(road_root, -(ROAD_HALF_WIDTH + SHOULDER_WIDTH), -ROAD_HALF_WIDTH, _asphalt_material(), junction_name + "_ShoulderLeft", true)
 		_add_road_surface(road_root, ROAD_HALF_WIDTH, ROAD_HALF_WIDTH + SHOULDER_WIDTH, _asphalt_material(), junction_name + "_ShoulderRight", true)
 		_add_road_line(road_root, -ROAD_HALF_WIDTH + 0.18, 0.075, Color(0.88, 0.88, 0.83), 0.0, branch.get_baked_length(), junction_name + "_EdgeLeft")
 		_add_road_line(road_root, ROAD_HALF_WIDTH - 0.18, 0.075, Color(0.88, 0.88, 0.83), 0.0, branch.get_baked_length(), junction_name + "_EdgeRight")
+
+	var connector := Curve3D.new()
+	connector.bake_interval = 2.0
+	var connector_points: Array[Vector3] = []
+	var station := 1100.0
+	while station < 2920.0:
+		connector_points.append(_side_road_point(main_route, station, 180.0))
+		station += 20.0
+	connector_points.append(_side_road_point(main_route, 2920.0, 180.0))
+	for index in range(connector_points.size()):
+		var tangent_vector: Vector3
+		if index == 0:
+			tangent_vector = connector_points[1] - connector_points[0]
+		elif index == connector_points.size() - 1:
+			tangent_vector = connector_points[index] - connector_points[index - 1]
+		else:
+			tangent_vector = (connector_points[index + 1] - connector_points[index - 1]) * 0.5
+		connector.add_point(connector_points[index], -tangent_vector / 3.0, tangent_vector / 3.0)
+
+	auxiliary_routes.append(connector)
+	var connector_path := Path3D.new()
+	connector_path.name = "SideRoadConnector_Path"
+	connector_path.curve = connector
+	road_root.add_child(connector_path)
+	route = connector
+	var connector_length := connector.get_baked_length()
+	_add_road_surface(road_root, -ROAD_HALF_WIDTH, ROAD_HALF_WIDTH, _asphalt_material(), "SideRoadConnector", true)
+	_add_road_surface(road_root, -(ROAD_HALF_WIDTH + SHOULDER_WIDTH), -ROAD_HALF_WIDTH, _asphalt_material(), "SideRoadShoulderLeft", true)
+	_add_road_surface(road_root, ROAD_HALF_WIDTH, ROAD_HALF_WIDTH + SHOULDER_WIDTH, _asphalt_material(), "SideRoadShoulderRight", true)
+	_add_road_line(road_root, -ROAD_HALF_WIDTH + 0.18, 0.075, Color(0.88, 0.88, 0.83), 0.0, connector_length, "SideRoadEdgeLeft")
+	_add_road_line(road_root, ROAD_HALF_WIDTH - 0.18, 0.075, Color(0.88, 0.88, 0.83), 0.0, connector_length, "SideRoadEdgeRight")
+	_add_road_line(road_root, 0.0, 0.055, Color(0.91, 0.91, 0.88), 4.0, connector_length, "SideRoadCenterline")
 	route = main_route
+
+func _side_road_point(main_route: Curve3D, distance: float, lateral_offset: float) -> Vector3:
+	var center := main_route.sample_baked(distance, true)
+	var tangent := _curve_tangent(main_route, distance)
+	var side := Vector3(-tangent.z, 0.0, tangent.x).normalized()
+	var point := center + side * lateral_offset
+	point.y = _terrain_height(point.x, point.z) + ROAD_TERRAIN_CLEARANCE
+	return point
 
 func _build_settlement() -> void:
 	var paths := [
@@ -512,8 +562,11 @@ func _make_segment_multimesh(mesh: Mesh, start_distance: float, end_distance: fl
 	return multimesh
 
 func _route_tangent(distance: float) -> Vector3:
-	var before := route.sample_baked(maxf(distance - 1.0, 0.0), true)
-	var after := route.sample_baked(minf(distance + 1.0, route.get_baked_length()), true)
+	return _curve_tangent(route, distance)
+
+func _curve_tangent(curve: Curve3D, distance: float) -> Vector3:
+	var before := curve.sample_baked(maxf(distance - 1.0, 0.0), true)
+	var after := curve.sample_baked(minf(distance + 1.0, curve.get_baked_length()), true)
 	return (after - before).normalized()
 
 func _mesh_from_arrays(vertices: PackedVector3Array, normals: PackedVector3Array, uvs: PackedVector2Array, indices: PackedInt32Array, material: Material) -> ArrayMesh:

@@ -1,10 +1,10 @@
 # Visual and Runtime Verification
 
 ## Current implementation checks
-- Generated spline length: 4,024.79 m.
-- Road, highway, junction, and heightfield meshes have collision shapes; ray queries hit both the road and terrain.
+- Generated main spline length: 4,033.07 m; connected road network length: 6,576.11 m.
+- Road, highway, junction, and heightfield meshes have collision shapes. Headless ray checks hit road collision at 126 main-route and 78 auxiliary-route samples, including both connector junctions. A vehicle accelerated on the side-road connector to 4.35 m/s with all four wheels in contact; this is a short physics check, not a full-length graphical drive.
 - All three CC0 vehicle definitions load with four GLB-anchored physics wheels, steering-wheel and speed-needle nodes, camera anchors, clearcoat-enabled customizable paint slots, and non-empty torque curves.
-- Headless physics drive test: peak speed was 21.32 m/s; after the brake setter fix, speed fell from 21.32 to 14.23 m/s over one second of full braking. Vehicle-specific 100–0 km/h stops measured 51.21 m/4.03 s (sports coupe), 51.35 m/4.03 s (SUV), and 51.46 m/4.03 s (EV). Dry 60–0 km/h stops were 19.58–19.67 m; the reduced-grip wet condition increased these to 28.65–28.84 m. Progressive 100–0 stops measured 58.00–58.22 m. Rear-wheel handbrake testing reduced speed by 5.91–7.50 m/s in 1.5 s. These are headless physics measurements, not graphical results.
+- Headless physics drive test: peak speed was 20.92 m/s; full braking reduced it to 13.64 m/s over one second. Vehicle-specific 100–0 km/h stops measured 50.61 m/3.93 s (sports coupe), 50.78 m/3.93 s (SUV), and 51.02 m/3.93 s (EV). Dry 60–0 km/h stops were 19.18–19.24 m; reduced-grip wet stops were 27.60–27.75 m. Progressive 100–0 stops measured 57.10–57.23 m. Rear-wheel handbraking reduced speed by 6.11–7.68 m/s in 1.5 s. These are headless physics measurements, not graphical results.
 - The service-brake force-to-mass settings are approximately 27.5 per 1,000 kg, matching Godot 4.5's documented 25–30 range for hard braking.
 - The brake regression checks confirm the body-level brake value reaches all wheels, the handbrake affects only the rear wheels, and drivetrain torque remains interlocked during direction changes.
 - Godot's `VehicleBody3D.brake` setter propagates its value to every `VehicleWheel3D`; the previous `brake = 0` assignment erased the individual wheel values. The controller now sets body-level service braking first, then adds the handbrake only to rear wheels.
