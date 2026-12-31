@@ -5,6 +5,7 @@ const CAMERA_MODES := [&"chase", &"cockpit", &"bonnet", &"bumper", &"rear"]
 var vehicle: VehicleController
 var chase: Camera3D
 var _cameras: Dictionary = {}
+var _attached_cameras: Array[Camera3D] = []
 var mode := "chase"
 var _cockpit_yaw := 0.0
 var _cockpit_pitch := 0.0
@@ -12,7 +13,10 @@ var _seat_offset := Vector3.ZERO
 var _mouse_look_held := false
 
 func bind(target: VehicleController) -> void:
+	_clear_cameras()
 	vehicle = target
+	if vehicle == null:
+		return
 	chase = Camera3D.new()
 	chase.name = "ChaseCamera"
 	chase.current = true
@@ -29,7 +33,17 @@ func bind(target: VehicleController) -> void:
 	var rear := _add_attached_camera(&"rear", &"rear", "RearCamera", 70.0)
 	if rear != null:
 		rear.rotation.y = PI
-	set_mode("chase")
+	set_mode(mode if CAMERA_MODES.has(StringName(mode)) else "chase")
+
+func _clear_cameras() -> void:
+	if chase != null and is_instance_valid(chase):
+		chase.queue_free()
+	chase = null
+	for cam in _attached_cameras:
+		if cam != null and is_instance_valid(cam):
+			cam.queue_free()
+	_attached_cameras.clear()
+	_cameras.clear()
 
 func _add_attached_camera(anchor_name: StringName, mode_name: StringName, camera_name: String, camera_fov: float) -> Camera3D:
 	var anchor := vehicle.get_camera_anchor(anchor_name)
@@ -41,6 +55,7 @@ func _add_attached_camera(anchor_name: StringName, mode_name: StringName, camera
 	camera.fov = camera_fov
 	anchor.add_child(camera)
 	_cameras[mode_name] = camera
+	_attached_cameras.append(camera)
 	return camera
 
 func set_mode(next_mode: String) -> void:
@@ -48,15 +63,18 @@ func set_mode(next_mode: String) -> void:
 		push_error("Unsupported vehicle camera mode: " + next_mode)
 		return
 	mode = next_mode
-	if mode == "chase" and vehicle != null:
+	if mode == "chase" and vehicle != null and chase != null:
 		var chase_anchor := vehicle.get_camera_anchor(&"chase")
 		if chase_anchor != null:
 			chase.global_position = chase_anchor.global_position
 			var look_target := vehicle.global_position + Vector3.UP * vehicle.definition.dimensions_m.y * 0.55
 			chase.look_at(look_target, Vector3.UP)
 	for camera_mode in _cameras:
-		(_cameras[camera_mode] as Camera3D).current = String(camera_mode) == mode
-	vehicle.set_cabin_audio_mode(mode == "cockpit")
+		var cam := _cameras[camera_mode] as Camera3D
+		if cam != null and is_instance_valid(cam):
+			cam.current = String(camera_mode) == mode
+	if vehicle != null:
+		vehicle.set_cabin_audio_mode(mode == "cockpit")
 
 func _input(event: InputEvent) -> void:
 	if event is InputEventMouseButton and event.button_index == MOUSE_BUTTON_RIGHT:
@@ -82,15 +100,22 @@ func _input(event: InputEvent) -> void:
 		set_mode(String(CAMERA_MODES[next_index]))
 
 func _process(delta: float) -> void:
-	if vehicle == null:
+	if vehicle == null or not is_instance_valid(vehicle) or vehicle.definition == null:
 		return
 	if mode == "cockpit":
+		# Support controller right-stick cockpit look
+		var rx := Input.get_joy_axis(0, JOY_AXIS_RIGHT_X)
+		var ry := Input.get_joy_axis(0, JOY_AXIS_RIGHT_Y)
+		if absf(rx) > 0.18:
+			_cockpit_yaw = clampf(_cockpit_yaw - rx * delta * 1.8, deg_to_rad(-75.0), deg_to_rad(75.0))
+		if absf(ry) > 0.18:
+			_cockpit_pitch = clampf(_cockpit_pitch - ry * delta * 1.4, deg_to_rad(-35.0), deg_to_rad(35.0))
 		var cockpit_cam := _cameras.get(&"cockpit") as Camera3D
-		if cockpit_cam != null:
+		if cockpit_cam != null and is_instance_valid(cockpit_cam):
 			cockpit_cam.position = _seat_offset
 			cockpit_cam.rotation = Vector3(_cockpit_pitch, _cockpit_yaw, 0.0)
 		return
-	if mode != "chase":
+	if mode != "chase" or chase == null or not is_instance_valid(chase):
 		return
 	var chase_anchor := vehicle.get_camera_anchor(&"chase")
 	if chase_anchor == null:
@@ -104,4 +129,3 @@ func _process(delta: float) -> void:
 		desired = obstruction.position + obstruction.normal * 0.25
 	chase.global_position = chase.global_position.lerp(desired, 1.0 - exp(-5.0 * delta))
 	chase.look_at(look_target, Vector3.UP)
-

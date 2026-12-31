@@ -38,8 +38,66 @@ var _camera_anchors: Dictionary = {}
 var _headlights: Array[SpotLight3D] = []
 var _brake_lights: Array[OmniLight3D] = []
 var _indicators: Array[OmniLight3D] = []
+var _collision_shape: CollisionShape3D = null
+var _cabin_light: OmniLight3D = null
+var _mirror_quad: MeshInstance3D = null
+var _paint_color := Color(0.88, 0.42, 0.12)
+var _paint_custom := false
+var _paint_metallic := 0.35
+var _paint_roughness := 0.22
+var _paint_clearcoat := 0.88
+
+func cleanup() -> void:
+	initialized = false
+	engine_force = 0.0
+	brake = 0.0
+	if _collision_shape != null and is_instance_valid(_collision_shape):
+		_collision_shape.queue_free()
+	_collision_shape = null
+	for wheel in _vehicle_wheels:
+		if wheel != null and is_instance_valid(wheel):
+			wheel.queue_free()
+	_vehicle_wheels.clear()
+	_wheel_visual_nodes.clear()
+	_wheel_visual_bases.clear()
+	_steering_visual_nodes.clear()
+	_steering_visual_bases.clear()
+	_wheel_spin_angles.clear()
+	if model != null and is_instance_valid(model):
+		model.queue_free()
+	model = null
+	_steering_wheel_node = null
+	_speed_needle_node = null
+	_camera_anchors.clear()
+	for hl in _headlights:
+		if hl != null and is_instance_valid(hl):
+			hl.queue_free()
+	_headlights.clear()
+	for bl in _brake_lights:
+		if bl != null and is_instance_valid(bl):
+			bl.queue_free()
+	_brake_lights.clear()
+	for ind in _indicators:
+		if ind != null and is_instance_valid(ind):
+			ind.queue_free()
+	_indicators.clear()
+	if _audio_controller != null and is_instance_valid(_audio_controller):
+		_audio_controller.queue_free()
+	_audio_controller = null
+	if _mirror_viewport != null and is_instance_valid(_mirror_viewport):
+		_mirror_viewport.queue_free()
+	_mirror_viewport = null
+	_mirror_cam = null
+	_mirror_material = null
+	if _cabin_light != null and is_instance_valid(_cabin_light):
+		_cabin_light.queue_free()
+	_cabin_light = null
+	if _mirror_quad != null and is_instance_valid(_mirror_quad):
+		_mirror_quad.queue_free()
+	_mirror_quad = null
 
 func build(world_builder: WorldBuilder = null, vehicle_definition: VehicleDefinition = null) -> void:
+	cleanup()
 	route_world = world_builder
 	definition = vehicle_definition if vehicle_definition != null else VehicleRegistry.get_definition(VehicleRegistry.DEFAULT_VEHICLE)
 	if definition == null:
@@ -67,6 +125,7 @@ func build(world_builder: WorldBuilder = null, vehicle_definition: VehicleDefini
 	collision.shape = box
 	collision.position.y = definition.dimensions_m.y * 0.48
 	add_child(collision)
+	_collision_shape = collision
 
 	model = definition.exterior_scene.instantiate() as Node3D
 	if model == null:
@@ -329,9 +388,9 @@ func _physics_process(delta: float) -> void:
 			_is_reversing = false
 	var handbrake := handbrake_input
 	var wet_grip := lerpf(1.0, definition.wet_grip_multiplier, _surface_wetness)
-	brake = braking * definition.service_brake_force * wet_grip
+	brake = braking * definition.service_brake_force * wet_grip * _brake_multiplier
 	for wheel in _vehicle_wheels:
-		var rear_handbrake := handbrake * definition.handbrake_force * wet_grip if not wheel.use_as_steering else 0.0
+		var rear_handbrake := handbrake * definition.handbrake_force * wet_grip * _brake_multiplier if not wheel.use_as_steering else 0.0
 		wheel.brake += rear_handbrake
 
 	_shift_cooldown = maxf(_shift_cooldown - delta, 0.0)
@@ -355,7 +414,7 @@ func _calculate_engine_force(throttle: float, reversing: bool) -> float:
 	for wheel in _vehicle_wheels:
 		if wheel.use_as_traction:
 			driven_wheel_count += 1
-	var output_force := definition.peak_torque_nm * torque_multiplier * ratio * definition.final_drive_ratio * definition.drivetrain_efficiency / definition.wheel_radius_m
+	var output_force := definition.peak_torque_nm * _power_multiplier * torque_multiplier * ratio * definition.final_drive_ratio * definition.drivetrain_efficiency / definition.wheel_radius_m
 	output_force /= float(maxi(driven_wheel_count, 1))
 	return output_force * throttle if reversing else -output_force * throttle
 
@@ -450,11 +509,48 @@ func apply_garage_tuning(power_mult: float, brake_mult: float, grip_mult: float)
 	_power_multiplier = clampf(power_mult, 0.8, 1.6)
 	_brake_multiplier = clampf(brake_mult, 0.8, 1.5)
 	_grip_multiplier = clampf(grip_mult, 0.8, 1.4)
-	for child in get_children():
-		if child is VehicleWheel3D:
-			(child as VehicleWheel3D).wheel_friction_slip = definition.tire_grip * _grip_multiplier
+	if definition == null:
+		return
+	var grip_scale := lerpf(1.0, definition.wet_grip_multiplier, _surface_wetness) * _grip_multiplier
+	for wheel in _vehicle_wheels:
+		if is_instance_valid(wheel):
+			wheel.wheel_friction_slip = definition.tire_friction_slip * grip_scale
+
+func get_customization() -> Dictionary:
+	return {
+		"paint_custom": _paint_custom,
+		"paint_r": _paint_color.r,
+		"paint_g": _paint_color.g,
+		"paint_b": _paint_color.b,
+		"metallic": _paint_metallic,
+		"roughness": _paint_roughness,
+		"clearcoat": _paint_clearcoat,
+		"power_mult": _power_multiplier,
+		"brake_mult": _brake_multiplier,
+		"grip_mult": _grip_multiplier,
+		"driving_profile": driving_profile,
+	}
+
+func apply_customization(data: Dictionary) -> void:
+	if data.is_empty():
+		return
+	driving_profile = int(data.get("driving_profile", DrivingProfile.SIMULATION))
+	apply_garage_tuning(
+		float(data.get("power_mult", 1.0)),
+		float(data.get("brake_mult", 1.0)),
+		float(data.get("grip_mult", 1.0))
+	)
+	_paint_metallic = float(data.get("metallic", _paint_metallic))
+	_paint_roughness = float(data.get("roughness", _paint_roughness))
+	_paint_clearcoat = float(data.get("clearcoat", _paint_clearcoat))
+	set_paint_finish(_paint_metallic, _paint_roughness, _paint_clearcoat)
+	if bool(data.get("paint_custom", false)):
+		set_paint_color(Color(float(data.get("paint_r", 0.88)), float(data.get("paint_g", 0.42)), float(data.get("paint_b", 0.12))))
 
 func set_paint_finish(metallic: float, roughness: float, clearcoat: float) -> void:
+	_paint_metallic = metallic
+	_paint_roughness = roughness
+	_paint_clearcoat = clearcoat
 	if model == null:
 		return
 	_apply_paint_finish_recursive(model, metallic, roughness, clearcoat)
@@ -479,7 +575,10 @@ func set_paint_color(color: Color) -> void:
 	if model == null or definition == null:
 		push_error("Cannot apply vehicle paint before the vehicle model is initialized.")
 		return
-	if not _apply_paint_color_recursive(model, color):
+	if _apply_paint_color_recursive(model, color):
+		_paint_color = color
+		_paint_custom = true
+	else:
 		push_error("Vehicle has no matching customizable paint material: " + String(definition.identifier))
 
 enum DrivingProfile { ARCADE, SIMULATION, HARDCORE }
@@ -517,6 +616,7 @@ func _ensure_mirror_rig() -> void:
 	cabin_light.omni_range = 1.4
 	cabin_light.position = Vector3(0.0, definition.dimensions_m.y * 0.76, -0.1)
 	add_child(cabin_light)
+	_cabin_light = cabin_light
 
 	var mirror_quad := MeshInstance3D.new()
 	mirror_quad.name = "RearMirrorGlass"
@@ -526,6 +626,7 @@ func _ensure_mirror_rig() -> void:
 	mirror_quad.material_override = _mirror_material
 	mirror_quad.position = Vector3(0.0, definition.dimensions_m.y * 0.74, -0.34)
 	add_child(mirror_quad)
+	_mirror_quad = mirror_quad
 
 func _prepare_paint_materials(parent: Node) -> void:
 	_ensure_mirror_rig()

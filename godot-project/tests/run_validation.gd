@@ -41,6 +41,8 @@ func _run_validation() -> void:
 		child.queue_free()
 	await process_frame
 	await process_frame
+	await validate_phase1_lifecycle()
+	await validate_save_recovery()
 
 	if failures.is_empty():
 		print("SCENE_VALIDATION_PASS")
@@ -403,6 +405,74 @@ func _has_paint_override(parent: Node, color: Color) -> bool:
 		if _has_paint_override(child, color):
 			return true
 	return false
+
+func validate_phase1_lifecycle() -> void:
+	SaveManager.clear_save()
+	var app = load("res://scripts/core/AppMain.gd").new()
+	app.name = "AppMain"
+	root.add_child(app)
+	await process_frame
+	await physics_frame
+
+	for i in range(52):
+		var ok: bool = app._switch_vehicle()
+		check(ok, "Vehicle switch #%d failed." % i)
+		if i % 5 == 0:
+			await process_frame
+	await process_frame
+	await process_frame
+
+	var traffic_count := 0
+	var menu_count := 0
+	var camera_rig_count := 0
+	var vehicle_count := 0
+	for c in app.get_children():
+		if c is TrafficManager:
+			traffic_count += 1
+		elif c is MainMenu:
+			menu_count += 1
+		elif c.name.begins_with("CameraRig"):
+			camera_rig_count += 1
+		elif c is VehicleController:
+			vehicle_count += 1
+	check(traffic_count == 1, "Duplicate TrafficManager after 52 switches: %d" % traffic_count)
+	check(menu_count == 1, "Duplicate MainMenu after 52 switches: %d" % menu_count)
+	check(camera_rig_count == 1, "Duplicate CameraRig after 52 switches: %d" % camera_rig_count)
+	check(vehicle_count == 1, "Duplicate VehicleController after 52 switches: %d" % vehicle_count)
+
+	var v_wheels := 0
+	var v_cols := 0
+	for c in app.vehicle.get_children():
+		if c is VehicleWheel3D:
+			v_wheels += 1
+		elif c is CollisionShape3D:
+			v_cols += 1
+	check(v_wheels == 4, "Unexpected wheel count after vehicle switches: %d" % v_wheels)
+	check(v_cols == 1, "Unexpected collision count after vehicle switches: %d" % v_cols)
+
+	app.main_menu.toggle_menu()
+	check(app.main_menu.visible and paused, "Pause menu did not pause the SceneTree.")
+	app.main_menu.toggle_menu()
+	check(not app.main_menu.visible and not paused, "Closing pause menu did not unpause the SceneTree.")
+
+	app.vehicle.apply_garage_tuning(1.2, 1.1, 1.15)
+	check(app.save_progress("test"), "Manual save failed.")
+	app.queue_free()
+	await process_frame
+	await process_frame
+	print("PHASE1_SWITCH_AND_PAUSE_PASS: 52 switches verified")
+
+func validate_save_recovery() -> void:
+	SaveManager.clear_save()
+	check(SaveManager.save_state({"vehicle_id": "suv90", "customizations": {"suv90": {"power_mult": 1.25}}}), "Save v1 write failed.")
+	check(SaveManager.save_state({"vehicle_id": "sports_coupe72", "customizations": {"suv90": {"power_mult": 1.25}}}), "Save v2 write failed.")
+	var corrupt := FileAccess.open(SaveManager.SAVE_PATH, FileAccess.WRITE)
+	corrupt.store_string("{corrupted-json-payload")
+	corrupt.close()
+	var recovered := SaveManager.load_state()
+	check(not recovered.is_empty() and String(recovered.get("vehicle_id", "")) == "suv90", "Corrupted save did not recover from backup.")
+	SaveManager.clear_save()
+	print("PHASE1_SAVE_RECOVERY_PASS")
 
 func check(condition: bool, message: String) -> void:
 	if not condition:

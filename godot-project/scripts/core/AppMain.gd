@@ -1,19 +1,27 @@
 extends Node3D
 
-var world
-var vehicle
+var world: WorldBuilder
+var vehicle: VehicleController
 var camera_rig
 var hud
-var main_menu
+var main_menu: MainMenu
+var traffic: TrafficManager
+var input_manager
 var _vehicle_definitions: Array[VehicleDefinition] = []
 var _vehicle_index := 0
 var _capture_in_progress := false
 var _road_wetness := 0.0
+var _saved_customizations: Dictionary = {}
+var _autosave_accum := 0.0
 
 func _ready() -> void:
-	var input_manager = load("res://scripts/core/InputManager.gd").new()
+	process_mode = Node.PROCESS_MODE_ALWAYS
+	input_manager = load("res://scripts/core/InputManager.gd").new()
+	input_manager.name = "InputManager"
 	add_child(input_manager)
+
 	world = load("res://scripts/world/WorldBuilder.gd").new()
+	world.name = "WorldBuilder"
 	add_child(world)
 	world.build()
 
@@ -21,42 +29,84 @@ func _ready() -> void:
 	if _vehicle_definitions.is_empty():
 		push_error("Vehicle registry is empty; cannot start the driving scene.")
 		return
-	vehicle = load("res://scripts/vehicles/VehicleController.gd").new()
-	add_child(vehicle)
-	_vehicle_index = _find_vehicle_index(VehicleRegistry.DEFAULT_VEHICLE)
-	vehicle.build(world, _vehicle_definitions[_vehicle_index])
-	var start_position: Vector3 = world.get_start_position()
-	var route_forward: Vector3 = world.get_forward_at(world.route.get_baked_length() * 0.5)
-	vehicle.position = start_position + Vector3.UP * 1.0
-	vehicle.rotation.y = atan2(-route_forward.x, -route_forward.z)
+
+	var saved := SaveManager.load_state()
+	if saved.has("customizations") and saved["customizations"] is Dictionary:
+		_saved_customizations = (saved["customizations"] as Dictionary).duplicate(true)
+
+	var initial_id: StringName = VehicleRegistry.DEFAULT_VEHICLE
+	if not OS.has_feature("debug") or (not OS.get_cmdline_user_args().has("--capture-screenshot") and not OS.get_cmdline_user_args().has("--capture-screenshots")):
+		if saved.has("vehicle_id"):
+			initial_id = StringName(String(saved["vehicle_id"]))
+	_vehicle_index = _find_vehicle_index(initial_id)
+
+	vehicle = _spawn_vehicle(_vehicle_definitions[_vehicle_index], false)
+	if vehicle == null:
+		return
+
+	if saved.has("road_wetness"):
+		_road_wetness = clampf(float(saved["road_wetness"]), 0.0, 1.0)
+		world.set_road_wetness(_road_wetness)
+		vehicle.set_surface_wetness(_road_wetness)
+	if saved.has("night_mode") and bool(saved["night_mode"]):
+		world.set_night_mode(true)
+
+	var restored_pos := false
+	if not OS.get_cmdline_user_args().has("--capture-screenshot") and not OS.get_cmdline_user_args().has("--capture-screenshots"):
+		if saved.has("player_pos") and saved["player_pos"] is Array and (saved["player_pos"] as Array).size() == 3:
+			var arr: Array = saved["player_pos"]
+			vehicle.global_position = Vector3(float(arr[0]), float(arr[1]) + 0.15, float(arr[2]))
+			if saved.has("player_rot_y"):
+				vehicle.rotation = Vector3(0.0, float(saved["player_rot_y"]), 0.0)
+			restored_pos = true
+	if not restored_pos:
+		vehicle.reset_to_route()
 
 	camera_rig = load("res://scripts/cameras/CameraRig.gd").new()
+	camera_rig.name = "CameraRig"
 	add_child(camera_rig)
 	camera_rig.bind(vehicle)
-	var traffic = load("res://scripts/world/TrafficManager.gd").new()
+
+	traffic = load("res://scripts/world/TrafficManager.gd").new()
+	traffic.name = "TrafficManager"
 	add_child(traffic)
 	traffic.setup(world, vehicle)
+
+	hud = load("res://scripts/ui/HUD.gd").new()
+	hud.name = "HUD"
+	add_child(hud)
+	hud.bind(vehicle)
+
 	main_menu = load("res://scripts/ui/MainMenu.gd").new()
+	main_menu.name = "MainMenu"
 	add_child(main_menu)
 	main_menu.setup(_vehicle_definitions, _vehicle_index)
+	main_menu.set_profile_display(vehicle.driving_profile)
+	_connect_menu_signals()
+
+	if OS.has_feature("debug"):
+		call_deferred("_apply_debug_capture_arguments")
+
+func _connect_menu_signals() -> void:
 	main_menu.vehicle_selected.connect(func(id: StringName) -> void:
-		_vehicle_index = _find_vehicle_index(id)
-		vehicle.build(world, _vehicle_definitions[_vehicle_index])
-		vehicle.reset_to_route()
-		camera_rig.bind(vehicle)
-		hud.bind(vehicle)
+		select_vehicle_by_id(id)
 	)
 	main_menu.paint_selected.connect(func(c: Color) -> void:
 		if vehicle != null:
 			vehicle.set_paint_color(c)
+			_store_current_customization()
+			save_progress("Saved paint")
 	)
 	main_menu.profile_selected.connect(func(p: int) -> void:
 		if vehicle != null:
 			vehicle.driving_profile = p
+			_store_current_customization()
+			save_progress("Saved profile")
 	)
 	main_menu.time_toggled.connect(func() -> void:
 		if world != null:
 			world.set_night_mode(not world_environment_is_night())
+			save_progress("Saved lighting")
 	)
 	main_menu.weather_toggled.connect(func() -> void:
 		if world != null:
@@ -64,18 +114,115 @@ func _ready() -> void:
 			world.set_road_wetness(_road_wetness)
 			if vehicle != null:
 				vehicle.set_surface_wetness(_road_wetness)
+			save_progress("Saved weather")
+	)
+	main_menu.new_session_requested.connect(func() -> void:
+		if vehicle != null:
+			vehicle.reset_to_route()
+			camera_rig.set_mode("chase")
+			save_progress("Started new free-roam")
+	)
+	main_menu.manual_save_requested.connect(func() -> void:
+		save_progress("Progress saved cleanly")
 	)
 
-	hud = load("res://scripts/ui/HUD.gd").new()
-	add_child(hud)
-	hud.bind(vehicle)
-	vehicle.reset_to_route()
-	if OS.has_feature("debug"):
-		call_deferred("_apply_debug_capture_arguments")
+func _spawn_vehicle(def: VehicleDefinition, transfer_transform: bool, previous_vehicle: VehicleController = null) -> VehicleController:
+	var next_vehicle := load("res://scripts/vehicles/VehicleController.gd").new() as VehicleController
+	next_vehicle.name = "PlayerVehicle_" + String(def.identifier)
+	add_child(next_vehicle)
+	next_vehicle.build(world, def)
+	if not next_vehicle.initialized:
+		next_vehicle.queue_free()
+		return null
+	next_vehicle.set_surface_wetness(_road_wetness)
+	var id_key := String(def.identifier)
+	if _saved_customizations.has(id_key) and _saved_customizations[id_key] is Dictionary:
+		next_vehicle.apply_customization(_saved_customizations[id_key] as Dictionary)
+	if transfer_transform and previous_vehicle != null and is_instance_valid(previous_vehicle):
+		next_vehicle.global_transform = previous_vehicle.global_transform
+		next_vehicle.linear_velocity = previous_vehicle.linear_velocity
+		next_vehicle.angular_velocity = previous_vehicle.angular_velocity
+	else:
+		next_vehicle.reset_to_route()
+	return next_vehicle
+
+func _store_current_customization() -> void:
+	if vehicle != null and is_instance_valid(vehicle) and vehicle.definition != null:
+		_saved_customizations[String(vehicle.definition.identifier)] = vehicle.get_customization()
+
+func select_vehicle_by_id(identifier: StringName) -> bool:
+	return _switch_to_index(_find_vehicle_index(identifier), true)
+
+func _switch_vehicle() -> bool:
+	if _vehicle_definitions.size() < 2:
+		return false
+	return _switch_to_index((_vehicle_index + 1) % _vehicle_definitions.size(), true)
+
+func _switch_to_index(target_index: int, preserve_transform: bool) -> bool:
+	if _vehicle_definitions.is_empty():
+		return false
+	var clamped_idx := posmod(target_index, _vehicle_definitions.size())
+	_store_current_customization()
+	var previous_vehicle := vehicle
+	if previous_vehicle != null and is_instance_valid(previous_vehicle):
+		previous_vehicle.freeze = true
+		previous_vehicle.collision_layer = 0
+		previous_vehicle.collision_mask = 0
+	var next_vehicle := _spawn_vehicle(_vehicle_definitions[clamped_idx], preserve_transform, previous_vehicle)
+	if next_vehicle == null:
+		if previous_vehicle != null and is_instance_valid(previous_vehicle):
+			previous_vehicle.freeze = false
+			previous_vehicle.collision_layer = 1
+			previous_vehicle.collision_mask = 1
+		return false
+	_vehicle_index = clamped_idx
+	vehicle = next_vehicle
+	if camera_rig != null:
+		camera_rig.bind(vehicle)
+	if hud != null:
+		hud.bind(vehicle)
+	if traffic != null:
+		traffic.set_player(vehicle)
+	if main_menu != null:
+		main_menu.set_active_vehicle(_vehicle_index)
+		main_menu.set_profile_display(vehicle.driving_profile)
+	if previous_vehicle != null and is_instance_valid(previous_vehicle):
+		previous_vehicle.cleanup()
+		previous_vehicle.queue_free()
+	return true
+
+func save_progress(feedback: String = "") -> bool:
+	if vehicle == null or not is_instance_valid(vehicle) or vehicle.definition == null:
+		return false
+	_store_current_customization()
+	var ok := SaveManager.save_state({
+		"vehicle_id": String(vehicle.definition.identifier),
+		"player_pos": [vehicle.global_position.x, vehicle.global_position.y, vehicle.global_position.z],
+		"player_rot_y": vehicle.rotation.y,
+		"road_wetness": _road_wetness,
+		"night_mode": world_environment_is_night(),
+		"customizations": _saved_customizations,
+	})
+	if main_menu != null and not feedback.is_empty():
+		main_menu.set_save_feedback(feedback if ok else "Save failed")
+	return ok
+
+func _process(delta: float) -> void:
+	if get_tree() != null and not get_tree().paused:
+		_autosave_accum += delta
+		if _autosave_accum >= 30.0:
+			_autosave_accum = 0.0
+			save_progress()
+
+func _notification(what: int) -> void:
+	if what == NOTIFICATION_WM_CLOSE_REQUEST:
+		save_progress()
 
 func _input(event: InputEvent) -> void:
-	if event is InputEventKey and event.pressed and not event.echo and event.keycode == KEY_ESCAPE and main_menu != null:
+	if event.is_action_pressed("pause", false) and main_menu != null:
 		main_menu.toggle_menu()
+		return
+	if get_tree() != null and get_tree().paused:
 		return
 	if event.is_action_pressed("reset_vehicle") and vehicle != null:
 		vehicle.reset_to_route()
@@ -97,69 +244,8 @@ func _find_vehicle_index(identifier: StringName) -> int:
 			return index
 	return 0
 
-func _switch_vehicle() -> void:
-	if _vehicle_definitions.size() < 2:
-		return
-	_vehicle_index = (_vehicle_index + 1) % _vehicle_definitions.size()
-	var next_vehicle := load("res://scripts/vehicles/VehicleController.gd").new() as VehicleController
-	add_child(next_vehicle)
-	next_vehicle.build(world, _vehicle_definitions[_vehicle_index])
-	if not next_vehicle.initialized:
-		next_vehicle.queue_free()
-		_vehicle_index = (_vehicle_index - 1 + _vehicle_definitions.size()) % _vehicle_definitions.size()
-		return
-	var previous_vehicle: VehicleController = vehicle
-	previous_vehicle.freeze = true
-	previous_vehicle.collision_layer = 0
-	previous_vehicle.collision_mask = 0
-	next_vehicle.reset_to_route()
-	next_vehicle.set_surface_wetness(_road_wetness)
-	next_vehicle.global_transform = previous_vehicle.global_transform
-	next_vehicle.linear_velocity = previous_vehicle.linear_velocity
-	next_vehicle.angular_velocity = previous_vehicle.angular_velocity
-	vehicle = next_vehicle
-	if camera_rig != null:
-		camera_rig.queue_free()
-	camera_rig = load("res://scripts/cameras/CameraRig.gd").new()
-	add_child(camera_rig)
-	camera_rig.bind(vehicle)
-	var traffic = load("res://scripts/world/TrafficManager.gd").new()
-	add_child(traffic)
-	traffic.setup(world, vehicle)
-	main_menu = load("res://scripts/ui/MainMenu.gd").new()
-	add_child(main_menu)
-	main_menu.setup(_vehicle_definitions, _vehicle_index)
-	main_menu.vehicle_selected.connect(func(id: StringName) -> void:
-		_vehicle_index = _find_vehicle_index(id)
-		vehicle.build(world, _vehicle_definitions[_vehicle_index])
-		vehicle.reset_to_route()
-		camera_rig.bind(vehicle)
-		hud.bind(vehicle)
-	)
-	main_menu.paint_selected.connect(func(c: Color) -> void:
-		if vehicle != null:
-			vehicle.set_paint_color(c)
-	)
-	main_menu.profile_selected.connect(func(p: int) -> void:
-		if vehicle != null:
-			vehicle.driving_profile = p
-	)
-	main_menu.time_toggled.connect(func() -> void:
-		if world != null:
-			world.set_night_mode(not world_environment_is_night())
-	)
-	main_menu.weather_toggled.connect(func() -> void:
-		if world != null:
-			_road_wetness = 1.0 - _road_wetness
-			world.set_road_wetness(_road_wetness)
-			if vehicle != null:
-				vehicle.set_surface_wetness(_road_wetness)
-	)
-	hud.bind(vehicle)
-	previous_vehicle.queue_free()
-
 func world_environment_is_night() -> bool:
-	return world.world_environment.environment.sky == world.night_sky
+	return world != null and world.world_environment != null and world.world_environment.environment != null and world.world_environment.environment.sky == world.night_sky
 
 func _apply_debug_capture_arguments() -> void:
 	var arguments := OS.get_cmdline_user_args()
@@ -218,4 +304,3 @@ func _capture_viewport_screenshot(label: String) -> bool:
 		return false
 	print("GAMEPLAY_SCREENSHOT_SAVED: ", output_path)
 	return true
-

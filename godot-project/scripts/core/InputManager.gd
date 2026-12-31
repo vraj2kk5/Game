@@ -28,12 +28,46 @@ var action_keys := {
 	"toggle_performance": [KEY_F3],
 }
 
+var joypad_buttons := {
+	"handbrake": [JOY_BUTTON_A],
+	"reverse": [JOY_BUTTON_X],
+	"camera_next": [JOY_BUTTON_Y],
+	"horn": [JOY_BUTTON_B],
+	"shift_up": [JOY_BUTTON_RIGHT_SHOULDER],
+	"shift_down": [JOY_BUTTON_LEFT_SHOULDER],
+	"pause": [JOY_BUTTON_START],
+	"headlights": [JOY_BUTTON_DPAD_UP],
+	"indicator_left": [JOY_BUTTON_DPAD_LEFT],
+	"indicator_right": [JOY_BUTTON_DPAD_RIGHT],
+	"reset_vehicle": [JOY_BUTTON_BACK],
+}
+
+var joypad_axes := {
+	"accelerate": {"axis": JOY_AXIS_TRIGGER_RIGHT, "value": 1.0, "deadzone": 0.08},
+	"brake": {"axis": JOY_AXIS_TRIGGER_LEFT, "value": 1.0, "deadzone": 0.08},
+	"steer_left": {"axis": JOY_AXIS_LEFT_X, "value": -1.0, "deadzone": 0.14},
+	"steer_right": {"axis": JOY_AXIS_LEFT_X, "value": 1.0, "deadzone": 0.14},
+}
+
 func _ready() -> void:
 	for action in action_keys:
 		if not InputMap.has_action(action):
 			InputMap.add_action(action)
-		for keycode in action_keys[action]:
-			var event := InputEventKey.new()
-			event.keycode = keycode
-			event.physical_keycode = keycode
-			InputMap.action_add_event(action, event)
+		if InputMap.action_get_events(action).is_empty():
+			for keycode in action_keys[action]:
+				var event := InputEventKey.new()
+				event.keycode = keycode
+				event.physical_keycode = keycode
+				InputMap.action_add_event(action, event)
+			if joypad_buttons.has(action):
+				for btn in joypad_buttons[action]:
+					var jb := InputEventJoypadButton.new()
+					jb.button_index = btn
+					InputMap.action_add_event(action, jb)
+			if joypad_axes.has(action):
+				var cfg: Dictionary = joypad_axes[action]
+				InputMap.action_set_deadzone(action, float(cfg["deadzone"]))
+				var ja := InputEventJoypadMotion.new()
+				ja.axis = int(cfg["axis"])
+				ja.axis_value = float(cfg["value"])
+				InputMap.action_add_event(action, ja)

@@ -2,6 +2,8 @@ class_name MainMenu
 extends CanvasLayer
 
 signal resume_requested
+signal new_session_requested
+signal manual_save_requested
 signal vehicle_selected(identifier: StringName)
 signal paint_selected(color: Color)
 signal profile_selected(profile: int)
@@ -12,6 +14,8 @@ var _backdrop: ColorRect
 var _panel: PanelContainer
 var _specs_label: Label
 var _profile_btn: Button
+var _resume_btn: Button
+var _save_status_label: Label
 var _definitions: Array[VehicleDefinition] = []
 var _current_idx := 0
 var _current_profile := 1
@@ -33,9 +37,29 @@ func setup(definitions: Array[VehicleDefinition], active_index: int) -> void:
 	_refresh_specs()
 	visible = false
 
+func set_active_vehicle(active_index: int) -> void:
+	_current_idx = clampi(active_index, 0, maxi(0, _definitions.size() - 1))
+	_refresh_specs()
+
+func set_profile_display(profile_idx: int) -> void:
+	_current_profile = clampi(profile_idx, 0, 2)
+	if _profile_btn != null:
+		var names := ["ARCADE", "SIMULATION", "HARDCORE"]
+		_profile_btn.text = "Driving Profile: " + names[_current_profile]
+
+func set_save_feedback(message: String) -> void:
+	if _save_status_label != null:
+		_save_status_label.text = message
+
 func toggle_menu() -> void:
-	visible = not visible
-	get_tree().paused = visible
+	set_menu_open(not visible)
+
+func set_menu_open(open: bool) -> void:
+	visible = open
+	if get_tree() != null:
+		get_tree().paused = open
+	if open and _resume_btn != null:
+		_resume_btn.grab_focus()
 
 func _build_ui() -> void:
 	process_mode = Node.PROCESS_MODE_ALWAYS
@@ -46,8 +70,8 @@ func _build_ui() -> void:
 
 	_panel = PanelContainer.new()
 	_panel.set_anchors_preset(Control.PRESET_CENTER)
-	_panel.custom_minimum_size = Vector2(540, 440)
-	_panel.position = Vector2(-270, -220)
+	_panel.custom_minimum_size = Vector2(580, 490)
+	_panel.position = Vector2(-290, -245)
 	var style := StyleBoxFlat.new()
 	style.bg_color = Color(0.05, 0.07, 0.10, 0.95)
 	style.border_color = Color(0.24, 0.74, 0.86, 0.9)
@@ -61,7 +85,7 @@ func _build_ui() -> void:
 	add_child(_panel)
 
 	var vbox := VBoxContainer.new()
-	vbox.add_theme_constant_override("separation", 12)
+	vbox.add_theme_constant_override("separation", 10)
 	_panel.add_child(vbox)
 
 	var title := Label.new()
@@ -70,24 +94,38 @@ func _build_ui() -> void:
 	title.add_theme_color_override("font_color", Color(0.45, 0.88, 0.95))
 	vbox.add_child(title)
 
-	var resume_btn := Button.new()
-	resume_btn.text = "Continue Driving (Esc)"
-	resume_btn.pressed.connect(func() -> void:
-		visible = false
-		get_tree().paused = false
+	var top_row := HBoxContainer.new()
+	top_row.add_theme_constant_override("separation", 8)
+	vbox.add_child(top_row)
+
+	_resume_btn = Button.new()
+	_resume_btn.text = "Continue Driving (Esc)"
+	_resume_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_resume_btn.pressed.connect(func() -> void:
+		set_menu_open(false)
 		resume_requested.emit()
 	)
-	vbox.add_child(resume_btn)
+	top_row.add_child(_resume_btn)
+
+	var new_btn := Button.new()
+	new_btn.text = "New Free-Roam"
+	new_btn.pressed.connect(func() -> void:
+		set_menu_open(false)
+		new_session_requested.emit()
+	)
+	top_row.add_child(new_btn)
 
 	var veh_row := HBoxContainer.new()
 	veh_row.add_theme_constant_override("separation", 8)
 	vbox.add_child(veh_row)
 	var prev_btn := Button.new()
 	prev_btn.text = "< Prev Vehicle"
+	prev_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	prev_btn.pressed.connect(func() -> void: _cycle_vehicle(-1))
 	veh_row.add_child(prev_btn)
 	var next_btn := Button.new()
 	next_btn.text = "Next Vehicle >"
+	next_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	next_btn.pressed.connect(func() -> void: _cycle_vehicle(1))
 	veh_row.add_child(next_btn)
 
@@ -121,16 +159,36 @@ func _build_ui() -> void:
 	vbox.add_child(env_row)
 	var time_btn := Button.new()
 	time_btn.text = "Toggle Day / Night"
+	time_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	time_btn.pressed.connect(func() -> void: time_toggled.emit())
 	env_row.add_child(time_btn)
 	var wet_btn := Button.new()
 	wet_btn.text = "Toggle Dry / Wet Road"
+	wet_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	wet_btn.pressed.connect(func() -> void: weather_toggled.emit())
 	env_row.add_child(wet_btn)
 
+	var save_row := HBoxContainer.new()
+	save_row.add_theme_constant_override("separation", 8)
+	vbox.add_child(save_row)
+	var save_btn := Button.new()
+	save_btn.text = "Save Progress Now"
+	save_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	save_btn.pressed.connect(func() -> void: manual_save_requested.emit())
+	save_row.add_child(save_btn)
+
+	_save_status_label = Label.new()
+	_save_status_label.text = "Autosave active"
+	_save_status_label.add_theme_font_size_override("font_size", 12)
+	_save_status_label.add_theme_color_override("font_color", Color(0.62, 0.85, 0.72))
+	vbox.add_child(_save_status_label)
+
 	var exit_btn := Button.new()
 	exit_btn.text = "Exit Game"
-	exit_btn.pressed.connect(func() -> void: get_tree().quit())
+	exit_btn.pressed.connect(func() -> void:
+		manual_save_requested.emit()
+		get_tree().quit()
+	)
 	vbox.add_child(exit_btn)
 
 func _cycle_vehicle(delta: int) -> void:
@@ -144,6 +202,6 @@ func _refresh_specs() -> void:
 	if _specs_label == null or _definitions.is_empty():
 		return
 	var d := _definitions[_current_idx]
-	_specs_label.text = "%s  |  Mass: %d kg  |  Idle–Max RPM: %d–%d" % [
-		d.display_name, int(d.mass_kg), int(d.engine_idle_rpm), int(d.engine_redline_rpm)
+	_specs_label.text = "%s  |  Mass: %d kg  |  Peak Torque: %d Nm  |  Redline: %d RPM" % [
+		d.display_name, int(d.mass_kg), int(d.peak_torque_nm), int(d.engine_redline_rpm)
 	]

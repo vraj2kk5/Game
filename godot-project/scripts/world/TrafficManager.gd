@@ -17,7 +17,11 @@ var _agents: Array[Dictionary] = []
 func setup(world_builder: WorldBuilder, player_vehicle: Node3D) -> void:
 	_world = world_builder
 	_player = player_vehicle
-	_spawn_pool(16)
+	if _agents.is_empty():
+		_spawn_pool(16)
+
+func set_player(player_vehicle: Node3D) -> void:
+	_player = player_vehicle
 
 func set_density(density: float) -> void:
 	_density = clampf(density, 0.0, 1.0)
