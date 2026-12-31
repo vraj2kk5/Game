@@ -3,3 +3,6 @@ dist/
 release/
 .DS_Store
 *.log
+godot-project/.godot/
+godot-project/.import/
+godot-project/release/
