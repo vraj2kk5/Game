@@ -383,14 +383,15 @@ func _process(delta: float) -> void:
 	if vehicle.speed_limiter_active: warns.append("LIM %d" % int(vehicle.speed_limiter_kmh))
 	if vehicle.parking_brake_on: warns.append("PARK BRK")
 	if vehicle.hazard_lights_on: warns.append("HAZARD")
+	if vehicle.regeneration_active: warns.append("REGEN")
 	if vehicle.abs_active: warns.append("ABS")
 	if vehicle.tcs_active: warns.append("TCS")
 	if vehicle.esc_active: warns.append("ESC")
 	var warn_str := "  |  " + ", ".join(warns) if not warns.is_empty() else ""
 	_indicators_label.text = "[Q]%s [E]%s  LIGHTS:%s  WIPERS:%s  %s%s" % [
 		ind_l, ind_r,
-		"ON" if vehicle.headlights_on else "OFF",
-		"ON" if (vehicle.wipers_on or vehicle.is_road_wet()) else "OFF",
+		("HIGH" if vehicle.high_beam_on else "LOW") if vehicle.headlights_on else "OFF",
+		vehicle.get_wiper_mode_name(),
 		vehicle.get_surface_name(),
 		warn_str
 	]

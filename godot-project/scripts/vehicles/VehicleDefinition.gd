@@ -53,6 +53,11 @@ enum Drivetrain {
 @export_range(0.05, 3.0) var turbo_spool_seconds := 0.65
 ## Approximate closed-throttle crankshaft drag, as fraction of peak torque.
 @export_range(0.0, 0.3) var engine_braking_fraction := 0.07
+@export_group("Battery and energy recovery")
+@export_range(10.0, 150.0) var battery_capacity_kwh := 60.0
+@export_range(0.0, 250.0) var regenerative_power_kw := 60.0
+@export_range(0.0, 1.0) var regenerative_efficiency := 0.72
+@export_range(0.1, 1.0) var electric_system_efficiency := 0.88
 
 @export_group("Cockpit and animation")
 @export var driver_eye_position := Vector3(-0.38, 1.2, 0.4)

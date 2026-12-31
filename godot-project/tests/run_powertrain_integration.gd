@@ -128,6 +128,18 @@ func _run() -> void:
 	vehicle.definition.final_drive_ratio = 1.0
 	vehicle.definition.reverse_gear_ratio = 3.0
 	_check(is_equal_approx(vehicle._total_drive_ratio(true), vehicle._total_drive_ratio(false)), "EV uses same reduction ratio in both directions")
+	vehicle.automatic_transmission = true
+	vehicle.reset_to_route()
+	vehicle.fuel_level = 0.5
+	vehicle.recovered_energy_kwh = 0.0
+	for i in range(90):
+		await physics_frame
+	vehicle.linear_velocity = -vehicle.global_basis.z * 16.0
+	var before_charge := vehicle.fuel_level
+	for i in range(100):
+		await physics_frame
+	_check(vehicle.recovered_energy_kwh > 0.0, "EV coasting recovers braking work")
+	_check(vehicle.fuel_level > before_charge and vehicle.fuel_level <= 1.0, "EV battery gains bounded net charge while coasting")
 	vehicle.queue_free()
 	await process_frame
 	if failures.is_empty():

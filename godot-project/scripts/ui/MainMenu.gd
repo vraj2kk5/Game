@@ -86,6 +86,9 @@ const REBINDABLE_ACTIONS := [
 	["shift_down", "Shift Down"],
 	["ignition", "Ignition"],
 	["headlights", "Headlights"],
+	["high_beam", "High Beam"],
+	["cabin_light", "Cabin Light"],
+	["wipers", "Wiper Mode"],
 	["map", "World Map"],
 ]
 

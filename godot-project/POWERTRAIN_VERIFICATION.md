@@ -29,5 +29,10 @@ Use the installed Godot 4.5 console binary path if it is not in PATH.
 ## Not yet validated or implemented
 - No claim of full-scene, actual imported vehicle, Windows/GTX 1650, or Godot 4.5 runtime validation. The complete binary assets were unavailable in this environment.
 - Run the existing road and fleet braking benchmarks before accepting the new physics calibration. ABS uses skidinfo, not an instrumented physical wheel-slip ratio.
-- Full clutch torque transfer, CVT, hybrid power splits, differential locks, advanced tire/load/temperature model, hill-start, aquaplaning and EV regenerative energy recovery are still pending. Current coast braking is an approximation.
+- Full clutch torque transfer, CVT, hybrid power splits, differential locks, advanced tire/load/temperature model, hill-start, aquaplaning and blended service-brake EV regeneration are still pending. Current coast braking is an approximation.
 - No Windows build has been exported; the existing executable remains unchanged.
+
+## Follow-up (Prompt 7 / Prompt 8)
+- Adds approximate EV coast-energy recovery bounded by motor work, charge power, efficiency and battery headroom. EV draw now uses driven-wheel mechanical work and accessory load; the four fictional EV definitions have explicit illustrative battery sizes and charge-power limits.
+- Latest standalone regression: 21 math checks and 26 controller fixture checks passed on Godot 4.8. These include stationary/full-battery recovery limits and actual net battery recovery during synthetic flat-track coasting.
+- Service-brake blended regeneration, hybrid splitting, detailed tire temperature/load, CVT, differential locks and full 4.5 Windows fleet calibration remain pending.

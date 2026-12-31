@@ -27,6 +27,11 @@ func _run() -> void:
 	_check(Powertrain.boost_response(boost, 0.0, 0.6, 0.025, 0.7) < boost, "Turbo boost decays off throttle")
 	_check(is_zero_approx(Powertrain.coast_force_newtons(50.0, 8.0, 0.0, 0.32, 0.9)), "No engine braking at rest")
 	_check(Powertrain.coast_force_newtons(50.0, 8.0, 10.0, 0.32, 0.9) > Powertrain.coast_force_newtons(50.0, 4.0, 10.0, 0.32, 0.9), "Lower gear increases engine braking")
+	_check(is_equal_approx(Powertrain.regenerated_kwh(1000.0, 10.0, 360.0, 0.8, 100.0, 10.0), 0.8), "Recovery uses mechanical work and efficiency")
+	_check(is_equal_approx(Powertrain.regenerated_kwh(10000.0, 20.0, 360.0, 1.0, 20.0, 10.0), 2.0), "Recovery obeys charge-power cap")
+	_check(is_zero_approx(Powertrain.regenerated_kwh(1000.0, 10.0, 60.0, 0.8, 100.0, 0.0)), "Full battery cannot recover energy")
+	_check(is_zero_approx(Powertrain.regenerated_kwh(1000.0, 0.0, 60.0, 0.8, 100.0, 10.0)), "No recovery at rest")
+	_check(is_equal_approx(Powertrain.battery_draw_kwh(8000.0, 360.0, 0.8, 0.0), 1.0), "EV input work accounts for losses")
 	if failures.is_empty():
 		print("POWERTRAIN_VALIDATION_PASS: %d checks" % count)
 		quit(0)

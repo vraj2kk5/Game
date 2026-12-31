@@ -28,3 +28,12 @@ static func boost_response(previous: float, throttle: float, rpm_fraction: float
 static func coast_force_newtons(torque_nm: float, total_ratio: float, speed_mps: float, radius_m: float, efficiency: float) -> float:
 	# Fade to zero at rest. This prevents reverse impulses and idle creep.
 	return force_per_driven_wheel(torque_nm, total_ratio, efficiency, radius_m, 1) * smoothstep(0.0, 2.0, absf(speed_mps))
+
+static func regenerated_kwh(force_newtons: float, speed_mps: float, delta: float, efficiency: float, max_charge_kw: float, headroom_kwh: float) -> float:
+	var mechanical_watts := maxf(force_newtons, 0.0) * absf(speed_mps)
+	var charge_watts := minf(mechanical_watts * clampf(efficiency, 0.0, 1.0), maxf(max_charge_kw, 0.0) * 1000.0)
+	return minf(charge_watts * maxf(delta, 0.0) / 3600000.0, maxf(headroom_kwh, 0.0))
+
+static func battery_draw_kwh(mechanical_watts: float, delta: float, efficiency: float, accessory_watts: float) -> float:
+	var input_watts := maxf(mechanical_watts, 0.0) / clampf(efficiency, 0.1, 1.0) + maxf(accessory_watts, 0.0)
+	return input_watts * maxf(delta, 0.0) / 3600000.0
