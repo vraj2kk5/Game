@@ -4,7 +4,11 @@
 - Generated spline length: 4,024.79 m.
 - Road, highway, junction, and heightfield meshes have collision shapes; ray queries hit both the road and terrain.
 - All three CC0 vehicle definitions load with four GLB-anchored physics wheels, steering-wheel and speed-needle nodes, camera anchors, customizable paint slots, and non-empty torque curves.
-- Headless physics drive test: all four wheels contacted the road after reset; peak speed was 21.32 m/s after four seconds of throttle, then decreased from 21.32 to 20.21 m/s during one second of braking. A signed-velocity assertion confirms forward throttle moves in the route direction; forward-to-reverse and reverse-to-forward requests apply the service brakes and withhold drive torque until speed is below 1.5 m/s.
+- Headless physics drive test: peak speed was 21.32 m/s; after the brake setter fix, speed fell from 21.32 to 14.23 m/s over one second of full braking. Vehicle-specific 100–0 km/h stops measured 51.21 m/4.03 s (sports coupe), 51.35 m/4.03 s (SUV), and 51.46 m/4.03 s (EV). Dry 60–0 km/h stops were 19.58–19.67 m; the reduced-grip wet condition increased these to 28.65–28.84 m. Progressive 100–0 stops measured 58.00–58.22 m. Rear-wheel handbrake testing reduced speed by 5.91–7.50 m/s in 1.5 s. These are headless physics measurements, not graphical results.
+- The service-brake force-to-mass settings are approximately 27.5 per 1,000 kg, matching Godot 4.5's documented 25–30 range for hard braking.
+- The brake regression checks confirm the body-level brake value reaches all wheels, the handbrake affects only the rear wheels, and drivetrain torque remains interlocked during direction changes.
+- Godot's `VehicleBody3D.brake` setter propagates its value to every `VehicleWheel3D`; the previous `brake = 0` assignment erased the individual wheel values. The controller now sets body-level service braking first, then adds the handbrake only to rear wheels.
+- F12 debug capture and `--capture-screenshots` now read the rendered viewport after `RenderingServer.frame_post_draw` and save PNGs to `user://diagnostics`. This capture path has not yet been exercised in a graphical session.
 - PBR checks confirm asphalt and terrain color/normal/roughness/AO maps are assigned. Day/night environments, HDRI, and a reflection probe are present in the generated scene.
 - Godot 4.5 headless scene validation passes; the 300-frame main-scene run starts without script/runtime errors.
 - Asset validation passes for 37 local assets, including GLB structure, CC0 metadata, named wheel/steering/interior nodes, and paint materials.
@@ -12,9 +16,9 @@
 These are structural and physics results, not a graphical performance benchmark. The drive test runs in Godot's headless physics runtime and does not measure rendering, FPS, frame time, GPU memory, or utilization. Procedural audio playback is deliberately not started by the headless test runner.
 
 ## Gameplay screenshots
-The existing [third-person image](screenshots/third_person.png) and [cockpit image](screenshots/cockpit.png) are from the previous blockout and are not evidence for the new route or materials. No new GUI gameplay screenshots have been captured or reviewed; the local UI capture request returned no image, so the eight-view visual gate remains open.
+The existing [third-person image](screenshots/third_person.png) and [cockpit image](screenshots/cockpit.png) are from the previous blockout and are not evidence for the new route or materials. No new GUI gameplay screenshots have been captured or reviewed; the local UI capture request returned no image, so the visual gate remains open.
 
-To capture current evidence, open `godot-project/project.godot` in Godot 4.5 and run the project (F6 from the main scene or F5 for the project). Drive with W/A/D; C cycles cameras, V switches vehicles, Y toggles day/night, and Backspace resets the vehicle. Save fresh PNGs under `godot-project/screenshots/` for exterior, cockpit, third-person driving, curved highway, urban, countryside, daytime, and nighttime views, then review them before closing the gate.
+For manual capture, open `godot-project/project.godot` in Godot 4.5 and run the project with F5. Drive with W/A/D; C cycles cameras, V switches vehicles, Y toggles day/night, O toggles wet roads, and Backspace resets the vehicle. Press F12 after each view is on screen; the output path is printed in the Godot console and images are saved under the project's `user://diagnostics` directory.
 
 ## Visual quality limitations
 - The three generated CC0 vehicles include cabin geometry, but OEM-level fidelity has not been established.

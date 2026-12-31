@@ -17,6 +17,8 @@ var world_environment: WorldEnvironment
 var sun: DirectionalLight3D
 var day_sky: Sky
 var night_sky: Sky
+var _asphalt_materials: Array[StandardMaterial3D] = []
+var _road_wetness := 0.0
 
 func build() -> void:
 	_build_environment()
@@ -95,6 +97,12 @@ func set_night_mode(enabled: bool) -> void:
 	sun.light_energy = 0.0 if enabled else 1.15
 	world_environment.environment.ambient_light_energy = 0.23 if enabled else 0.72
 	world_environment.environment.fog_light_color = Color(0.045, 0.06, 0.08) if enabled else Color(0.58, 0.65, 0.68)
+
+func set_road_wetness(wetness: float) -> void:
+	_road_wetness = clampf(wetness, 0.0, 1.0)
+	for material in _asphalt_materials:
+		material.albedo_color = Color.WHITE.lerp(Color(0.55, 0.59, 0.63), _road_wetness)
+		material.roughness = lerpf(0.89, 0.3, _road_wetness)
 
 func _terrain_height(x: float, z: float) -> float:
 	return terrain_noise.get_noise_2d(x, z) * 32.0 + ridge_noise.get_noise_2d(x, z) * 10.0
@@ -355,6 +363,8 @@ func _asphalt_material() -> StandardMaterial3D:
 	material.heightmap_scale = 0.012
 	material.roughness = 0.89
 	material.texture_filter = BaseMaterial3D.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS_ANISOTROPIC
+	material.albedo_color = Color.WHITE.lerp(Color(0.55, 0.59, 0.63), _road_wetness)
+	_asphalt_materials.append(material)
 	return material
 
 func _add_road_surface(parent: Node3D, left: float, right: float, material: Material, surface_name: String, collision: bool, start_distance: float = 0.0, end_distance: float = -1.0) -> void:

@@ -23,6 +23,8 @@ var action_keys := {
 	"transmission_mode": [KEY_T],
 	"day_night": [KEY_Y],
 	"vehicle_next": [KEY_V],
+	"capture_screenshot": [KEY_F12],
+	"wet_road_toggle": [KEY_O],
 }
 
 func _ready() -> void:

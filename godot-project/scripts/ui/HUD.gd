@@ -51,7 +51,10 @@ func _process(_delta: float) -> void:
 		vehicle.get_gear_display(),
 		vehicle.get_transmission_mode()
 	]
-	_status.text = "IGNITION %s   HEADLIGHTS %s   [C] CAMERA  [V] VEHICLE  [Y] LIGHTING  [BACKSPACE] RESET" % [
+	var capture_hint := "  [F12] SCREENSHOT" if OS.has_feature("debug") else ""
+	_status.text = "IGNITION %s   HEADLIGHTS %s   ROAD %s   [C] CAMERA  [V] VEHICLE  [Y] LIGHTING  [O] WET ROAD%s  [BACKSPACE] RESET" % [
 		"ON" if vehicle.ignition_on else "OFF",
-		"ON" if vehicle.headlights_on else "OFF"
+		"ON" if vehicle.headlights_on else "OFF",
+		"WET" if vehicle.is_road_wet() else "DRY",
+		capture_hint
 	]

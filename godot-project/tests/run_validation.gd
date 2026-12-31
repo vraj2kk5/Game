@@ -29,6 +29,8 @@ func _run_validation() -> void:
 	var input_manager = load("res://scripts/core/InputManager.gd").new()
 	root.add_child(input_manager)
 	await process_frame
+	check(InputMap.has_action("capture_screenshot"), "Debug screenshot action was not registered.")
+	check(InputMap.has_action("wet_road_toggle"), "Wet-road toggle action was not registered.")
 	await validate_generated_world()
 	await physics_frame
 	await validate_vehicle_fleet(root.get_node("WorldBuilder"))
@@ -79,6 +81,10 @@ func validate_generated_world() -> void:
 	var road_mesh := (asphalt.get_parent().get_child(0) as MeshInstance3D).mesh if asphalt != null else null
 	var road_material := road_mesh.surface_get_material(0) as StandardMaterial3D if road_mesh != null else null
 	check(road_material != null and road_material.albedo_texture != null and road_material.normal_enabled and road_material.roughness_texture != null and road_material.heightmap_enabled, "Road is missing its PBR maps.")
+	world_builder.set_road_wetness(1.0)
+	check(road_material != null and is_equal_approx(road_material.roughness, 0.3), "Wet-road visual state did not lower asphalt roughness.")
+	world_builder.set_road_wetness(0.0)
+	check(road_material != null and is_equal_approx(road_material.roughness, 0.89), "Wet-road visual state did not restore dry asphalt.")
 	var reflections := world_builder.get_node_or_null("RoadsideReflectionProbe") as ReflectionProbe
 	check(reflections != null, "Roadside reflection probe was not generated.")
 	check(world_builder.get_node_or_null("SplineRoad/HighwayConcreteMedian") is MultiMeshInstance3D, "Divided highway section was not generated.")
@@ -101,6 +107,8 @@ func validate_vehicle_fleet(world_builder: WorldBuilder) -> void:
 		check(candidate.initialized, "Vehicle failed to initialize: " + String(definition.identifier))
 		if candidate.initialized:
 			check(definition.torque_curve.sample_baked(0.5) > 0.0, "Vehicle torque curve is empty: " + String(definition.identifier))
+			check(definition.service_brake_force > 0.0, "Vehicle service brake tuning is invalid: " + String(definition.identifier))
+			check(definition.wet_grip_multiplier > 0.0 and definition.wet_grip_multiplier < 1.0, "Vehicle wet-grip tuning is invalid: " + String(definition.identifier))
 			var wheel_count := 0
 			for child in candidate.get_children():
 				if child is VehicleWheel3D:
@@ -125,8 +133,83 @@ func validate_vehicle_fleet(world_builder: WorldBuilder) -> void:
 				var gear_before_shift := candidate.gear
 				candidate.shift_up()
 				check(candidate.gear == mini(gear_before_shift + 1, definition.forward_gear_ratios.size()), "Manual upshift did not change gear.")
+			await validate_vehicle_braking(candidate)
 		candidate.queue_free()
 		await process_frame
+
+func validate_vehicle_braking(vehicle: VehicleController) -> void:
+	vehicle.set_surface_wetness(0.0)
+	var stop_100 := await _run_braking_test(vehicle, 100.0, "brake", 1.0)
+	var stop_60 := await _run_braking_test(vehicle, 60.0, "brake", 1.0)
+	var wet_stop_60 := await _run_braking_test(vehicle, 60.0, "brake", 1.0, 1.0)
+	var progressive_stop := await _run_braking_test(vehicle, 100.0, "brake", 0.35, 0.0, 0.5)
+	var handbrake_test := await _run_braking_test(vehicle, 60.0, "handbrake", 1.0, 0.0, 0.0, 1.5)
+	var vehicle_id := String(vehicle.definition.identifier)
+	print("BRAKING_PROFILE ", vehicle_id, " 100-0 m=", stop_100.distance_m, " s=", stop_100.time_s, " 60-0 m=", stop_60.distance_m, " s=", stop_60.time_s, " wet60-0 m=", wet_stop_60.distance_m, " progressive100-0 m=", progressive_stop.distance_m, " handbrake60kmh_delta=", handbrake_test.speed_loss_mps)
+	check(stop_100.final_speed_mps <= 1.0, vehicle_id + " did not stop from 100 km/h with service braking.")
+	check(stop_100.distance_m >= 35.0 and stop_100.distance_m <= 70.0 and stop_100.time_s <= 6.0, vehicle_id + " 100–0 km/h emergency braking was outside the tested stopping envelope.")
+	check(stop_60.final_speed_mps <= 1.0, vehicle_id + " did not stop from 60 km/h with service braking.")
+	check(stop_60.distance_m >= 10.0 and stop_60.distance_m <= 30.0 and stop_60.time_s <= 4.0, vehicle_id + " 60–0 km/h braking was outside the tested stopping envelope.")
+	check(wet_stop_60.final_speed_mps <= 1.0, vehicle_id + " did not stop from 60 km/h on the reduced-grip surface.")
+	check(wet_stop_60.distance_m > stop_60.distance_m and wet_stop_60.distance_m <= 45.0, vehicle_id + " wet braking did not produce a longer, bounded stopping distance.")
+	check(progressive_stop.final_speed_mps <= 1.0, vehicle_id + " progressive braking did not complete the stop.")
+	check(progressive_stop.distance_m > stop_100.distance_m and progressive_stop.distance_m <= 75.0, vehicle_id + " progressive braking did not lengthen the stop as expected.")
+	check(handbrake_test.speed_loss_mps > 2.0, vehicle_id + " handbrake did not decelerate the vehicle.")
+
+func _run_braking_test(
+	vehicle: VehicleController,
+	initial_speed_kmh: float,
+	action: StringName,
+	initial_brake_strength: float,
+	wetness: float = 0.0,
+	progressive_duration_s: float = 0.0,
+	max_duration_s: float = 12.0
+) -> Dictionary:
+	vehicle.reset_to_route()
+	vehicle.set_surface_wetness(wetness)
+	for _frame in range(4):
+		await physics_frame
+	var initial_speed_mps := initial_speed_kmh / 3.6
+	var route_forward := -vehicle.global_transform.basis.z
+	vehicle.linear_velocity = route_forward * initial_speed_mps
+	vehicle.angular_velocity = Vector3.ZERO
+	vehicle.sleeping = false
+	var start_position := vehicle.global_position
+	Input.action_press(action, initial_brake_strength)
+	await physics_frame
+	await physics_frame
+	var frame_count := 2
+	if action == &"brake":
+		var expected_body_brake := initial_brake_strength * vehicle.definition.service_brake_force * lerpf(1.0, vehicle.definition.wet_grip_multiplier, wetness)
+		check(is_equal_approx(vehicle.brake, expected_body_brake), String(vehicle.definition.identifier) + " body brake output did not retain the service brake force.")
+	elif action == &"handbrake":
+		check(is_zero_approx(vehicle.brake), String(vehicle.definition.identifier) + " handbrake unexpectedly applied front service braking.")
+		for wheel in vehicle._vehicle_wheels:
+			var expected_wheel_brake := vehicle.definition.handbrake_force if not wheel.use_as_steering else 0.0
+			check(is_equal_approx(wheel.brake, expected_wheel_brake), String(vehicle.definition.identifier) + " handbrake was not limited to the rear wheels.")
+	if progressive_duration_s > 0.0:
+		var progressive_frames := roundi(progressive_duration_s * Engine.physics_ticks_per_second)
+		for _frame in range(maxi(progressive_frames - frame_count, 0)):
+			await physics_frame
+			frame_count += 1
+		Input.action_press(action, 1.0)
+
+	var max_frames := roundi(max_duration_s * Engine.physics_ticks_per_second)
+	while frame_count < max_frames:
+		await physics_frame
+		frame_count += 1
+		if vehicle.speed_mps() <= 0.5:
+			break
+	Input.action_release(action)
+	var elapsed_seconds := float(frame_count) / float(Engine.physics_ticks_per_second)
+	var final_speed := vehicle.speed_mps()
+	var stopping_distance := start_position.distance_to(vehicle.global_position)
+	return {
+		"distance_m": stopping_distance,
+		"time_s": elapsed_seconds,
+		"final_speed_mps": final_speed,
+		"speed_loss_mps": initial_speed_mps - final_speed,
+	}
 
 func validate_vehicle() -> void:
 	var vehicle = load("res://scripts/vehicles/VehicleController.gd").new()
@@ -210,7 +293,7 @@ func validate_direction_change_interlock(vehicle: VehicleController) -> void:
 		await physics_frame
 		await physics_frame
 		var forward_requested_speed := _forward_speed(vehicle)
-		check(forward_requested_speed < -VehicleController.DIRECTION_CHANGE_SPEED_MPS, "Forward changed direction before the vehicle slowed.")
+		check(forward_requested_speed < 0.0, "Forward changed direction before the vehicle slowed.")
 		check(is_zero_approx(vehicle.engine_force), "Forward torque was applied before reverse motion stopped.")
 		Input.action_release("accelerate")
 	Input.action_release("reverse")

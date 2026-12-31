@@ -19,6 +19,8 @@ Controls:
 - `L`: headlights; `Q/E`: indicators
 - `N/B`: shift up/down; `T`: toggle automatic/manual transmission
 - `Y`: toggle day/night
+- `O`: toggle wet-road appearance and reduced tire/brake grip
+- `F12` (debug builds): capture the rendered viewport after frame rendering completes; images are written under `user://diagnostics`
 
 ## Validation
 Run the structural/runtime checks with:
@@ -27,6 +29,12 @@ Run the structural/runtime checks with:
 & 'C:\Godot4\Godot_v4.5-stable_win64_console.exe' --headless --editor --path . --quit
 & 'C:\Godot4\Godot_v4.5-stable_win64_console.exe' --headless --path . --script res://tests/run_validation.gd
 python tools\asset_pipeline.py
+```
+
+For a graphical debug capture, run from PowerShell without `--headless`:
+
+```powershell
+& 'C:\Godot4\Godot_v4.5-stable_win64.exe' --path 'C:\Users\Asus\Downloads\Game-main\Game-main\godot-project' -- --capture-screenshots
 ```
 
 Three locally stored CC0 vehicle models include cabin geometry and vehicle-specific physics/camera data. Their visual quality, cockpit fidelity, and audible in-game output remain subject to graphical review; no renderer comparison or target-device performance result is claimed.

@@ -22,6 +22,7 @@ var _indicator_side := 0
 var _shift_cooldown := 0.0
 var _shift_event := false
 var _is_reversing := false
+var _surface_wetness := 0.0
 var _audio_controller: Node
 var _vehicle_wheels: Array[VehicleWheel3D] = []
 var _wheel_visual_nodes: Array[Node3D] = []
@@ -224,6 +225,9 @@ func speed_mps() -> float:
 func speed_kmh() -> float:
 	return speed_mps() * 3.6
 
+func is_road_wet() -> bool:
+	return _surface_wetness > 0.0
+
 func get_transmission_mode() -> String:
 	return "AUTO" if automatic_transmission else "MANUAL"
 
@@ -237,6 +241,14 @@ func get_gear_display() -> String:
 func set_cabin_audio_mode(enabled: bool) -> void:
 	if _audio_controller != null:
 		_audio_controller.set_cabin_mode(enabled)
+
+func set_surface_wetness(wetness: float) -> void:
+	_surface_wetness = clampf(wetness, 0.0, 1.0)
+	if definition == null:
+		return
+	var grip_scale := lerpf(1.0, definition.wet_grip_multiplier, _surface_wetness)
+	for wheel in _vehicle_wheels:
+		wheel.wheel_friction_slip = definition.tire_friction_slip * grip_scale
 
 func toggle_ignition() -> void:
 	ignition_on = not ignition_on
@@ -306,13 +318,14 @@ func _physics_process(delta: float) -> void:
 		else:
 			_is_reversing = false
 	var handbrake := handbrake_input
+	var wet_grip := lerpf(1.0, definition.wet_grip_multiplier, _surface_wetness)
+	brake = braking * definition.service_brake_force * wet_grip
 	for wheel in _vehicle_wheels:
-		var rear_handbrake := handbrake * definition.handbrake_force if not wheel.use_as_steering else 0.0
-		wheel.brake = braking * definition.service_brake_force + rear_handbrake
+		var rear_handbrake := handbrake * definition.handbrake_force * wet_grip if not wheel.use_as_steering else 0.0
+		wheel.brake += rear_handbrake
 
 	_shift_cooldown = maxf(_shift_cooldown - delta, 0.0)
 	_update_transmission(delta, throttle_input)
-	brake = 0.0
 	if braking > 0.01 or not ignition_on:
 		engine_force = 0.0
 	elif _is_reversing:

@@ -27,6 +27,7 @@ enum Drivetrain {
 @export var damping_compression := 0.36
 @export var damping_relaxation := 0.52
 @export var tire_friction_slip := 1.35
+@export var wet_grip_multiplier := 0.68
 @export var service_brake_force := 36.0
 @export var handbrake_force := 46.0
 @export var maximum_steer_angle := 0.48
