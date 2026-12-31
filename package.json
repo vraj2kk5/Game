@@ -1,0 +1,36 @@
+{
+  "name": "open-world-driving-sim",
+  "version": "1.0.0",
+  "description": "Realistic Open-World Driving Simulator built with Three.js, TypeScript, Web Audio API, and Electron",
+  "main": "electron/main.cjs",
+  "scripts": {
+    "dev": "vite --port 5173 --host",
+    "build": "tsc && vite build",
+    "preview": "vite preview --port 4173",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "electron:dev": "concurrently \"vite --port 5173\" \"electron .\"",
+    "build:win": "npm run build && electron-builder --win --x64"
+  },
+  "keywords": [
+    "driving-simulator",
+    "open-world",
+    "threejs",
+    "vehicle-physics",
+    "web-audio"
+  ],
+  "license": "MIT",
+  "author": "APEX HORIZON Project",
+  "dependencies": {
+    "three": "^0.172.0"
+  },
+  "devDependencies": {
+    "@types/three": "^0.172.0",
+    "electron": "^45.8.3",
+    "electron-builder": "^26.18.0",
+    "jsdom": "^25.0.1",
+    "typescript": "^5.7.2",
+    "vite": "^6.0.5",
+    "vitest": "^2.1.8"
+  }
+}
