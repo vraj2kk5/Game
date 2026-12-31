@@ -145,5 +145,5 @@ func _refresh_specs() -> void:
 		return
 	var d := _definitions[_current_idx]
 	_specs_label.text = "%s  |  Mass: %d kg  |  Idle–Max RPM: %d–%d" % [
-		d.display_name, int(d.mass_kg), int(d.engine_idle_rpm), int(d.max_rpm)
+		d.display_name, int(d.mass_kg), int(d.engine_idle_rpm), int(d.engine_redline_rpm)
 	]
