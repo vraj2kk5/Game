@@ -77,6 +77,7 @@ func _ready() -> void:
 	hud.name = "HUD"
 	add_child(hud)
 	hud.bind(vehicle)
+	hud.setup_navigation(world)
 
 	main_menu = load("res://scripts/ui/MainMenu.gd").new()
 	main_menu.name = "MainMenu"
@@ -165,6 +166,24 @@ func _connect_menu_signals() -> void:
 	main_menu.graphics_changed.connect(func(s: Dictionary) -> void:
 		_apply_graphics_settings(s)
 		save_progress("Saved graphics settings")
+	)
+	main_menu.game_mode_selected.connect(func(gm: String) -> void:
+		if hud != null:
+			hud.set_game_mode(gm)
+		if gm == "Time Trial" and vehicle != null:
+			vehicle.reset_to_route()
+			if hud != null and hud.nav_map != null:
+				hud.nav_map.set_waypoint(world.route.sample_baked(3050.0, true), "Time Trial Finish")
+		elif gm == "Parking Challenge" and vehicle != null and not world.get_pois().is_empty():
+			var hub_pos: Vector3 = world.get_pois()[0]["position"]
+			if hud != null and hud.nav_map != null:
+				hud.nav_map.set_waypoint(hub_pos, "Parking Zone")
+	)
+	main_menu.ownership_toggled.connect(func(on: bool) -> void:
+		_saved_settings["ownership"] = on
+		if vehicle != null:
+			vehicle.ownership_enabled = on
+		save_progress("Saved ownership setting")
 	)
 	main_menu.profile_selected.connect(func(p: int) -> void:
 		if vehicle != null:
@@ -298,6 +317,22 @@ func _process(delta: float) -> void:
 		if _autosave_accum >= 30.0:
 			_autosave_accum = 0.0
 			save_progress()
+		if world != null and vehicle != null and is_instance_valid(vehicle):
+			world.update_streaming(vehicle.global_position)
+			_update_station_proximity()
+
+func _update_station_proximity() -> void:
+	if hud == null or world == null or vehicle == null:
+		return
+	var prompt := ""
+	for poi in world.get_pois():
+		var t := String(poi["type"])
+		if t in ["fuel", "ev", "garage"]:
+			var d := vehicle.global_position.distance_to(poi["position"] as Vector3)
+			if d < 26.0:
+				prompt = "[F] Service / Refuel (%s)" % String(poi["name"])
+				break
+	hud.set_station_prompt(prompt)
 
 func _notification(what: int) -> void:
 	if what == NOTIFICATION_WM_CLOSE_REQUEST:
@@ -305,10 +340,22 @@ func _notification(what: int) -> void:
 
 func _input(event: InputEvent) -> void:
 	if event.is_action_pressed("pause", false) and main_menu != null:
-		main_menu.toggle_menu()
+		if hud != null and hud.nav_map != null and hud.nav_map.is_full_map_open():
+			hud.nav_map.toggle_full_map()
+		else:
+			main_menu.toggle_menu()
 		return
 	if get_tree() != null and get_tree().paused:
 		return
+	if event.is_action_pressed("map", false) and hud != null and hud.nav_map != null:
+		hud.nav_map.toggle_full_map()
+		return
+	if event is InputEventKey and event.pressed and not event.echo and event.keycode == KEY_F and vehicle != null:
+		for poi in world.get_pois():
+			if String(poi["type"]) in ["fuel", "ev", "garage"] and vehicle.global_position.distance_to(poi["position"] as Vector3) < 28.0:
+				vehicle.refuel_or_recharge(1.0)
+				hud.set_station_prompt("Tank / Battery Full!")
+				return
 	if event.is_action_pressed("reset_vehicle") and vehicle != null:
 		vehicle.reset_to_route()
 	if event.is_action_pressed("capture_screenshot", false) and OS.has_feature("debug"):

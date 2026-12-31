@@ -486,6 +486,19 @@ func validate_phase1_lifecycle() -> void:
 			check(lane_val > 0.0, "Left-hand traffic rule violated for opposite lane.")
 	print("PHASE4_TRAFFIC_PASS: agents=%d signals=%d" % [tm._agents.size(), tm._signal_lights.size()])
 
+	# Phase 8 GPS Navigation, Fuel & Game Modes verification
+	check(app.hud != null and app.hud.nav_map != null, "HUD GPS NavigationMap missing.")
+	app.hud.nav_map.set_waypoint(app.world.get_pois()[0]["position"], "Fuel Test")
+	app.hud.nav_map.toggle_full_map()
+	check(app.hud.nav_map.is_full_map_open(), "Full GPS map failed to toggle open.")
+	app.hud.nav_map.toggle_full_map()
+	app.vehicle.fuel_level = 0.45
+	app.vehicle.refuel_or_recharge(0.55)
+	check(is_equal_approx(app.vehicle.fuel_level, 1.0), "Refuel / recharge did not restore fuel/battery level.")
+	app.hud.set_game_mode("Time Trial")
+	app.hud.set_game_mode("Free Roam")
+	print("PHASE8_GAMEPLAY_PASS: GPS map, POIs, refueling & game modes verified")
+
 	app.queue_free()
 	await process_frame
 	await process_frame

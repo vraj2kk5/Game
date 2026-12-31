@@ -16,6 +16,8 @@ signal time_selected(tod: int)
 signal weather_selected(weather: int)
 signal traffic_density_selected(density: float)
 signal graphics_changed(settings: Dictionary)
+signal game_mode_selected(mode_name: String)
+signal ownership_toggled(enabled: bool)
 signal time_toggled
 signal weather_toggled
 
@@ -248,6 +250,26 @@ func _build_home_tab(parent: Control) -> void:
 	gar_btn.custom_minimum_size = Vector2(0, 38)
 	gar_btn.pressed.connect(func() -> void: _switch_tab("garage"))
 	box.add_child(gar_btn)
+
+	var gm_lbl := Label.new()
+	gm_lbl.text = "Game Mode (Open World Offline):"
+	gm_lbl.add_theme_font_size_override("font_size", 12)
+	box.add_child(gm_lbl)
+	var gm_row := GridContainer.new()
+	gm_row.columns = 2
+	gm_row.add_theme_constant_override("h_separation", 6)
+	gm_row.add_theme_constant_override("v_separation", 6)
+	box.add_child(gm_row)
+	for gm in ["Free Roam", "Highway Cruise", "Time Trial", "Parking Challenge"]:
+		var gmb := Button.new()
+		gmb.text = gm
+		gmb.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		var gm_name: String = gm
+		gmb.pressed.connect(func() -> void:
+			game_mode_selected.emit(gm_name)
+			set_menu_open(false)
+		)
+		gm_row.add_child(gmb)
 
 	var set_btn := Button.new()
 	set_btn.text = "Graphics, Weather & Assists Settings"
@@ -527,6 +549,12 @@ func _build_settings_tab(parent: Control) -> void:
 			traffic_density_selected.emit(dval)
 		)
 		drow.add_child(db)
+
+	var own_cb := CheckButton.new()
+	own_cb.text = "Realistic Fuel / Battery Consumption"
+	own_cb.button_pressed = true
+	own_cb.toggled.connect(func(on: bool) -> void: ownership_toggled.emit(on))
+	box.add_child(own_cb)
 
 func _switch_tab(tab_name: String) -> void:
 	for k in _tab_containers:

@@ -52,6 +52,7 @@ var abs_active := false
 var tcs_active := false
 var wipers_on := false
 var doors_open := false
+var ownership_enabled := true
 var _wiper_phase := 0.0
 var _door_anim := 0.0
 var _camera_anchors: Dictionary = {}
@@ -534,7 +535,7 @@ func _process(_delta: float) -> void:
 	var dist_km := speed_mps() * _delta * 0.001
 	odometer_km += dist_km
 	trip_km += dist_km
-	if ignition_on and _throttle > 0.02:
+	if ownership_enabled and ignition_on and _throttle > 0.02:
 		var burn := (0.00018 if definition.electric_motor else 0.00032) * _throttle * _delta
 		fuel_level = maxf(fuel_level - burn, 0.0)
 	var target_temp := 90.0 + _throttle * 7.0 if ignition_on else 35.0
