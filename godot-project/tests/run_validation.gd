@@ -452,10 +452,12 @@ func validate_phase1_lifecycle() -> void:
 
 	app.main_menu.toggle_menu()
 	check(app.main_menu.visible and paused, "Pause menu did not pause the SceneTree.")
+	app.main_menu._switch_tab("showroom")
+	check(app.main_menu._showroom_stage != null and app.main_menu._showroom_stage._preview_instance != null, "3D Showroom preview instance missing.")
+	app.main_menu._switch_tab("garage")
+	app.vehicle.apply_extended_tuning(1.25, 1.15, 1.2, 1.1, 0.02, 1.05, 1.1, 1.06)
 	app.main_menu.toggle_menu()
 	check(not app.main_menu.visible and not paused, "Closing pause menu did not unpause the SceneTree.")
-
-	app.vehicle.apply_garage_tuning(1.2, 1.1, 1.15)
 	check(app.save_progress("test"), "Manual save failed.")
 
 	# Phase 4 traffic verification

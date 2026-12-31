@@ -12,6 +12,7 @@ var _vehicle_index := 0
 var _capture_in_progress := false
 var _road_wetness := 0.0
 var _saved_customizations: Dictionary = {}
+var _saved_settings: Dictionary = {}
 var _autosave_accum := 0.0
 
 func _ready() -> void:
@@ -81,8 +82,11 @@ func _ready() -> void:
 	main_menu.name = "MainMenu"
 	add_child(main_menu)
 	main_menu.setup(_vehicle_definitions, _vehicle_index)
+	main_menu.set_active_vehicle(_vehicle_index, vehicle.get_customization())
 	main_menu.set_profile_display(vehicle.driving_profile)
 	_connect_menu_signals()
+	if saved.has("settings") and saved["settings"] is Dictionary:
+		_apply_graphics_settings(saved["settings"] as Dictionary)
 
 	if OS.has_feature("debug"):
 		call_deferred("_apply_debug_capture_arguments")
@@ -95,7 +99,72 @@ func _connect_menu_signals() -> void:
 		if vehicle != null:
 			vehicle.set_paint_color(c)
 			_store_current_customization()
+			main_menu.set_customization_preview(vehicle.get_customization())
 			save_progress("Saved paint")
+	)
+	main_menu.paint_finish_selected.connect(func(m: float, r: float, cc: float) -> void:
+		if vehicle != null:
+			vehicle.set_paint_finish(m, r, cc)
+			_store_current_customization()
+			main_menu.set_customization_preview(vehicle.get_customization())
+			save_progress("Saved paint finish")
+	)
+	main_menu.wheel_finish_selected.connect(func(wc: Color) -> void:
+		if vehicle != null:
+			vehicle.set_wheel_finish(wc)
+			_store_current_customization()
+			main_menu.set_customization_preview(vehicle.get_customization())
+			save_progress("Saved wheel finish")
+	)
+	main_menu.interior_tint_selected.connect(func(ic: Color) -> void:
+		if vehicle != null:
+			vehicle.set_interior_tint(ic)
+			_store_current_customization()
+			main_menu.set_customization_preview(vehicle.get_customization())
+			save_progress("Saved interior trim")
+	)
+	main_menu.tuning_changed.connect(func(t: Dictionary) -> void:
+		if vehicle != null:
+			vehicle.apply_extended_tuning(
+				float(t.get("power_mult", 1.0)),
+				float(t.get("brake_mult", 1.0)),
+				float(t.get("grip_mult", 1.0)),
+				float(t.get("susp_stiff_mult", 1.0)),
+				float(t.get("ride_height_offset", 0.0)),
+				float(t.get("final_drive_mult", 1.0)),
+				float(t.get("steer_sens_mult", 1.0)),
+				float(t.get("exhaust_mult", 1.0))
+			)
+			_store_current_customization()
+	)
+	main_menu.reset_stock_requested.connect(func() -> void:
+		if vehicle != null:
+			vehicle.reset_to_stock_tuning()
+			_store_current_customization()
+			main_menu.set_customization_preview(vehicle.get_customization())
+			save_progress("Reset vehicle to stock specs")
+	)
+	main_menu.time_selected.connect(func(tod: int) -> void:
+		if world != null:
+			world.set_time_of_day(tod)
+			save_progress("Updated time of day")
+	)
+	main_menu.weather_selected.connect(func(w: int) -> void:
+		if world != null:
+			_road_wetness = world.set_weather(w)
+			if vehicle != null:
+				vehicle.set_surface_wetness(_road_wetness)
+			save_progress("Updated weather")
+	)
+	main_menu.traffic_density_selected.connect(func(d: float) -> void:
+		if traffic != null:
+			traffic.set_density(d)
+			_saved_settings["traffic_density"] = d
+			save_progress("Updated traffic density")
+	)
+	main_menu.graphics_changed.connect(func(s: Dictionary) -> void:
+		_apply_graphics_settings(s)
+		save_progress("Saved graphics settings")
 	)
 	main_menu.profile_selected.connect(func(p: int) -> void:
 		if vehicle != null:
@@ -184,7 +253,7 @@ func _switch_to_index(target_index: int, preserve_transform: bool) -> bool:
 	if traffic != null:
 		traffic.set_player(vehicle)
 	if main_menu != null:
-		main_menu.set_active_vehicle(_vehicle_index)
+		main_menu.set_active_vehicle(_vehicle_index, vehicle.get_customization())
 		main_menu.set_profile_display(vehicle.driving_profile)
 	if previous_vehicle != null and is_instance_valid(previous_vehicle):
 		previous_vehicle.cleanup()
@@ -202,10 +271,26 @@ func save_progress(feedback: String = "") -> bool:
 		"road_wetness": _road_wetness,
 		"night_mode": world_environment_is_night(),
 		"customizations": _saved_customizations,
+		"settings": _saved_settings,
 	})
 	if main_menu != null and not feedback.is_empty():
 		main_menu.set_save_feedback(feedback if ok else "Save failed")
 	return ok
+
+func _apply_graphics_settings(s: Dictionary) -> void:
+	for k in s:
+		_saved_settings[k] = s[k]
+	var vp := get_viewport()
+	if vp != null:
+		vp.scaling_3d_scale = clampf(float(s.get("render_scale", 1.0)), 0.7, 1.0)
+		var msaa_idx := int(s.get("msaa", 1))
+		vp.msaa_3d = [Viewport.MSAA_DISABLED, Viewport.MSAA_2X, Viewport.MSAA_4X][clampi(msaa_idx, 0, 2)]
+	if world != null and world.world_environment != null and world.world_environment.environment != null:
+		world.world_environment.environment.ssao_enabled = bool(s.get("ssao", true))
+	if camera_rig != null and s.has("fov"):
+		camera_rig.set_chase_fov(float(s["fov"]))
+	if traffic != null and s.has("traffic_density"):
+		traffic.set_density(float(s["traffic_density"]))
 
 func _process(delta: float) -> void:
 	if get_tree() != null and not get_tree().paused:
@@ -262,6 +347,16 @@ func _apply_debug_capture_arguments() -> void:
 			return
 		camera_rig.set_mode("cockpit")
 		if not await _capture_viewport_screenshot("cockpit"):
+			get_tree().quit(1)
+			return
+		main_menu.set_menu_open(true, "showroom")
+		await get_tree().create_timer(0.4, true).timeout
+		if not await _capture_viewport_screenshot("showroom"):
+			get_tree().quit(1)
+			return
+		main_menu.set_menu_open(true, "garage")
+		await get_tree().create_timer(0.4, true).timeout
+		if not await _capture_viewport_screenshot("garage"):
 			get_tree().quit(1)
 			return
 		get_tree().quit()

@@ -444,8 +444,8 @@ func _physics_process(delta: float) -> void:
 		throttle_input = 0.0
 	_throttle = move_toward(_throttle, throttle_input, delta * 2.4)
 	var speed_ratio := clampf(speed_mps() / 55.0, 0.0, 1.0)
-	var maximum_steer := lerpf(definition.maximum_steer_angle, definition.steering_at_speed, speed_ratio)
-	_steering = move_toward(_steering, steer_input * maximum_steer, delta * definition.steering_response)
+	var maximum_steer := lerpf(definition.maximum_steer_angle, definition.steering_at_speed, speed_ratio) * _steer_sens_multiplier
+	_steering = move_toward(_steering, steer_input * maximum_steer, delta * definition.steering_response * _steer_sens_multiplier)
 	steering = _steering
 
 	var forward_speed := linear_velocity.dot(-global_transform.basis.z)
@@ -488,7 +488,7 @@ func _calculate_engine_force(throttle: float, reversing: bool) -> float:
 	for wheel in _vehicle_wheels:
 		if wheel.use_as_traction:
 			driven_wheel_count += 1
-	var output_force := definition.peak_torque_nm * _power_multiplier * torque_multiplier * ratio * definition.final_drive_ratio * definition.drivetrain_efficiency / definition.wheel_radius_m
+	var output_force := definition.peak_torque_nm * _power_multiplier * _exhaust_multiplier * torque_multiplier * ratio * (definition.final_drive_ratio * _final_drive_multiplier) * definition.drivetrain_efficiency / definition.wheel_radius_m
 	output_force /= float(maxi(driven_wheel_count, 1))
 	return output_force * throttle if reversing else -output_force * throttle
 
@@ -626,15 +626,82 @@ func _set_lens_emission(key_substr: String, active: bool, col: Color, energy: fl
 				mat.emission_energy_multiplier = energy if active else 0.0
 
 func apply_garage_tuning(power_mult: float, brake_mult: float, grip_mult: float) -> void:
+	apply_extended_tuning(power_mult, brake_mult, grip_mult, _suspension_stiff_mult, _ride_height_offset, _final_drive_multiplier, _steer_sens_multiplier, _exhaust_multiplier)
+
+func apply_extended_tuning(
+	power_mult: float,
+	brake_mult: float,
+	grip_mult: float,
+	susp_stiff_mult: float = 1.0,
+	ride_height_delta: float = 0.0,
+	final_drive_mult: float = 1.0,
+	steer_sens_mult: float = 1.0,
+	exhaust_mult: float = 1.0
+) -> void:
 	_power_multiplier = clampf(power_mult, 0.8, 1.6)
 	_brake_multiplier = clampf(brake_mult, 0.8, 1.5)
 	_grip_multiplier = clampf(grip_mult, 0.8, 1.4)
+	_suspension_stiff_mult = clampf(susp_stiff_mult, 0.75, 1.45)
+	_ride_height_offset = clampf(ride_height_delta, -0.04, 0.06)
+	_final_drive_multiplier = clampf(final_drive_mult, 0.85, 1.25)
+	_steer_sens_multiplier = clampf(steer_sens_mult, 0.75, 1.4)
+	_exhaust_multiplier = clampf(exhaust_mult, 0.95, 1.12)
 	if definition == null:
 		return
 	var grip_scale := lerpf(1.0, definition.wet_grip_multiplier, _surface_wetness) * _grip_multiplier
 	for wheel in _vehicle_wheels:
 		if is_instance_valid(wheel):
 			wheel.wheel_friction_slip = definition.tire_friction_slip * grip_scale
+			wheel.suspension_stiffness = definition.suspension_stiffness * _suspension_stiff_mult
+			wheel.wheel_rest_length = maxf(0.08, definition.suspension_travel_m + _ride_height_offset)
+
+func set_wheel_finish(color: Color, metallic: float = 0.88, roughness: float = 0.22) -> void:
+	_wheel_color = color
+	_wheel_custom = true
+	if model == null:
+		return
+	_apply_slot_tint_recursive(model, ["alloy", "steel", "wheel"], color, metallic, roughness)
+
+func set_interior_tint(color: Color) -> void:
+	_interior_color = color
+	_interior_custom = true
+	if model == null:
+		return
+	_apply_slot_tint_recursive(model, ["seat", "interior", "carpet"], color, 0.05, 0.72)
+
+func _apply_slot_tint_recursive(parent: Node, keywords: Array[String], color: Color, metallic: float, roughness: float) -> void:
+	if parent is MeshInstance3D:
+		var mi := parent as MeshInstance3D
+		if mi.mesh != null:
+			for s in range(mi.mesh.get_surface_count()):
+				var m := mi.get_active_material(s) as StandardMaterial3D
+				if m == null:
+					continue
+				var nm := m.resource_name.to_lower()
+				var hit := false
+				for kw in keywords:
+					if kw in nm and not "paint" in nm:
+						hit = true
+						break
+				if hit:
+					var dup := m.duplicate() as StandardMaterial3D
+					dup.albedo_color = color
+					dup.metallic = metallic
+					dup.roughness = roughness
+					mi.set_surface_override_material(s, dup)
+	for c in parent.get_children():
+		_apply_slot_tint_recursive(c, keywords, color, metallic, roughness)
+
+func reset_to_stock_tuning() -> void:
+	_paint_custom = false
+	_wheel_custom = false
+	_interior_custom = false
+	_paint_metallic = 0.35
+	_paint_roughness = 0.22
+	_paint_clearcoat = 0.88
+	apply_extended_tuning(1.0, 1.0, 1.0, 1.0, 0.0, 1.0, 1.0, 1.0)
+	if model != null and route_world != null and definition != null:
+		build(route_world, definition)
 
 func get_customization() -> Dictionary:
 	return {
@@ -645,9 +712,22 @@ func get_customization() -> Dictionary:
 		"metallic": _paint_metallic,
 		"roughness": _paint_roughness,
 		"clearcoat": _paint_clearcoat,
+		"wheel_custom": _wheel_custom,
+		"wheel_r": _wheel_color.r,
+		"wheel_g": _wheel_color.g,
+		"wheel_b": _wheel_color.b,
+		"interior_custom": _interior_custom,
+		"interior_r": _interior_color.r,
+		"interior_g": _interior_color.g,
+		"interior_b": _interior_color.b,
 		"power_mult": _power_multiplier,
 		"brake_mult": _brake_multiplier,
 		"grip_mult": _grip_multiplier,
+		"susp_stiff_mult": _suspension_stiff_mult,
+		"ride_height_offset": _ride_height_offset,
+		"final_drive_mult": _final_drive_multiplier,
+		"steer_sens_mult": _steer_sens_multiplier,
+		"exhaust_mult": _exhaust_multiplier,
 		"driving_profile": driving_profile,
 	}
 
@@ -655,10 +735,15 @@ func apply_customization(data: Dictionary) -> void:
 	if data.is_empty():
 		return
 	driving_profile = int(data.get("driving_profile", DrivingProfile.SIMULATION))
-	apply_garage_tuning(
+	apply_extended_tuning(
 		float(data.get("power_mult", 1.0)),
 		float(data.get("brake_mult", 1.0)),
-		float(data.get("grip_mult", 1.0))
+		float(data.get("grip_mult", 1.0)),
+		float(data.get("susp_stiff_mult", 1.0)),
+		float(data.get("ride_height_offset", 0.0)),
+		float(data.get("final_drive_mult", 1.0)),
+		float(data.get("steer_sens_mult", 1.0)),
+		float(data.get("exhaust_mult", 1.0))
 	)
 	_paint_metallic = float(data.get("metallic", _paint_metallic))
 	_paint_roughness = float(data.get("roughness", _paint_roughness))
@@ -666,6 +751,10 @@ func apply_customization(data: Dictionary) -> void:
 	set_paint_finish(_paint_metallic, _paint_roughness, _paint_clearcoat)
 	if bool(data.get("paint_custom", false)):
 		set_paint_color(Color(float(data.get("paint_r", 0.88)), float(data.get("paint_g", 0.42)), float(data.get("paint_b", 0.12))))
+	if bool(data.get("wheel_custom", false)):
+		set_wheel_finish(Color(float(data.get("wheel_r", 0.82)), float(data.get("wheel_g", 0.84)), float(data.get("wheel_b", 0.86))))
+	if bool(data.get("interior_custom", false)):
+		set_interior_tint(Color(float(data.get("interior_r", 0.25)), float(data.get("interior_g", 0.23)), float(data.get("interior_b", 0.22))))
 
 func set_paint_finish(metallic: float, roughness: float, clearcoat: float) -> void:
 	_paint_metallic = metallic
@@ -707,6 +796,15 @@ var driving_profile: int = DrivingProfile.SIMULATION
 var _power_multiplier := 1.0
 var _brake_multiplier := 1.0
 var _grip_multiplier := 1.0
+var _suspension_stiff_mult := 1.0
+var _ride_height_offset := 0.0
+var _final_drive_multiplier := 1.0
+var _steer_sens_multiplier := 1.0
+var _exhaust_multiplier := 1.0
+var _wheel_color := Color(0.82, 0.84, 0.86)
+var _wheel_custom := false
+var _interior_color := Color(0.75, 0.72, 0.68)
+var _interior_custom := false
 var _mirror_viewport: SubViewport = null
 var _mirror_cam: Camera3D = null
 var _mirror_material: StandardMaterial3D = null

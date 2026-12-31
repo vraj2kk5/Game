@@ -11,6 +11,12 @@ var _cockpit_yaw := 0.0
 var _cockpit_pitch := 0.0
 var _seat_offset := Vector3.ZERO
 var _mouse_look_held := false
+var _chase_fov := 65.0
+
+func set_chase_fov(fov_deg: float) -> void:
+	_chase_fov = clampf(fov_deg, 55.0, 95.0)
+	if chase != null and is_instance_valid(chase):
+		chase.fov = _chase_fov
 
 func bind(target: VehicleController) -> void:
 	_clear_cameras()
@@ -20,7 +26,7 @@ func bind(target: VehicleController) -> void:
 	chase = Camera3D.new()
 	chase.name = "ChaseCamera"
 	chase.current = true
-	chase.fov = 65.0
+	chase.fov = _chase_fov
 	add_child(chase)
 	var chase_anchor := vehicle.get_camera_anchor(&"chase")
 	if chase_anchor != null:
