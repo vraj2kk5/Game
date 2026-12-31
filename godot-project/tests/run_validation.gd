@@ -112,8 +112,8 @@ func validate_vehicle_fleet(world_builder: WorldBuilder) -> void:
 			check(candidate._speed_needle_node != null, "Vehicle speedometer needle is missing: " + String(definition.identifier))
 			candidate.set_paint_color(Color(0.8, 0.12, 0.08))
 			check(_has_paint_override(candidate.model, Color(0.8, 0.12, 0.08)), "Vehicle paint slot did not accept a custom color: " + String(definition.identifier))
-			check(candidate._calculate_engine_force(1.0, false) > 0.0, "Vehicle forward drivetrain is not producing force: " + String(definition.identifier))
-			check(candidate._calculate_engine_force(1.0, true) < 0.0, "Vehicle reverse drivetrain is not producing force: " + String(definition.identifier))
+			check(candidate._calculate_engine_force(1.0, false) < 0.0, "Vehicle forward drivetrain is not producing force: " + String(definition.identifier))
+			check(candidate._calculate_engine_force(1.0, true) > 0.0, "Vehicle reverse drivetrain is not producing force: " + String(definition.identifier))
 			candidate.ignition_on = false
 			check(is_zero_approx(candidate._calculate_engine_force(1.0, false)), "Ignition-off forward torque was not gated.")
 			check(is_zero_approx(candidate._calculate_engine_force(1.0, true)), "Ignition-off reverse torque was not gated.")
@@ -147,7 +147,6 @@ func validate_vehicle() -> void:
 	for _frame in range(4):
 		await physics_frame
 	var initial_contacts := _contacted_wheels(vehicle)
-	print("DRIVE_TEST_INITIAL_CONTACTS: ", initial_contacts, " vehicle=", vehicle.global_position)
 	check(initial_contacts > 0, "Vehicle wheels did not contact the road after reset.")
 	Input.action_press("accelerate")
 	var max_speed := 0.0
@@ -156,6 +155,7 @@ func validate_vehicle() -> void:
 		max_speed = maxf(max_speed, vehicle.speed_mps())
 	Input.action_release("accelerate")
 	var speed_before_braking: float = vehicle.speed_mps()
+	var forward_speed_after_acceleration := _forward_speed(vehicle)
 	Input.action_press("brake")
 	for _frame in range(60):
 		await physics_frame
@@ -164,7 +164,9 @@ func validate_vehicle() -> void:
 	print("DRIVE_TEST_MAX_SPEED_MPS: ", max_speed)
 	print("DRIVE_TEST_BRAKE_SPEED_MPS: ", speed_before_braking, " -> ", speed_after_braking)
 	check(max_speed > 3.0, "Vehicle did not accelerate during the physics drive test.")
+	check(forward_speed_after_acceleration > 3.0, "Forward throttle moved the vehicle in reverse.")
 	check(speed_after_braking < speed_before_braking, "Vehicle brakes did not reduce speed.")
+	await validate_direction_change_interlock(vehicle)
 	vehicle.reset_to_route()
 	check(vehicle.global_position.distance_to(world_builder.get_start_position()) < 2.0, "Vehicle reset did not return it to the route.")
 	var camera_rig = load("res://scripts/cameras/CameraRig.gd").new()
@@ -176,6 +178,45 @@ func validate_vehicle() -> void:
 	var forward: Vector3 = -vehicle.global_transform.basis.z
 	var camera_offset: Vector3 = camera_rig.chase.global_position - vehicle.global_position
 	check(camera_offset.dot(forward) < 0.0, "Chase camera was placed in front of the vehicle.")
+
+func validate_direction_change_interlock(vehicle: VehicleController) -> void:
+	vehicle.reset_to_route()
+	for _frame in range(4):
+		await physics_frame
+	Input.action_press("accelerate")
+	for _frame in range(240):
+		await physics_frame
+	Input.action_release("accelerate")
+	var forward_speed := _forward_speed(vehicle)
+	check(forward_speed > 3.0, "Direction-change test could not establish forward motion.")
+
+	Input.action_press("reverse")
+	await physics_frame
+	await physics_frame
+	var reverse_requested_speed := _forward_speed(vehicle)
+	check(reverse_requested_speed > VehicleController.DIRECTION_CHANGE_SPEED_MPS, "Reverse changed direction before the vehicle slowed.")
+	check(is_zero_approx(vehicle.engine_force), "Reverse torque was applied before forward motion stopped.")
+
+	var reached_reverse_speed := false
+	for _frame in range(900):
+		await physics_frame
+		if _forward_speed(vehicle) < -VehicleController.DIRECTION_CHANGE_SPEED_MPS:
+			reached_reverse_speed = true
+			break
+	Input.action_release("reverse")
+	check(reached_reverse_speed, "Vehicle did not reach reverse motion during the test.")
+	if reached_reverse_speed:
+		Input.action_press("accelerate")
+		await physics_frame
+		await physics_frame
+		var forward_requested_speed := _forward_speed(vehicle)
+		check(forward_requested_speed < -VehicleController.DIRECTION_CHANGE_SPEED_MPS, "Forward changed direction before the vehicle slowed.")
+		check(is_zero_approx(vehicle.engine_force), "Forward torque was applied before reverse motion stopped.")
+		Input.action_release("accelerate")
+	Input.action_release("reverse")
+
+func _forward_speed(vehicle: VehicleController) -> float:
+	return vehicle.linear_velocity.dot(-vehicle.global_transform.basis.z)
 
 func _contacted_wheels(vehicle: VehicleController) -> int:
 	var count := 0

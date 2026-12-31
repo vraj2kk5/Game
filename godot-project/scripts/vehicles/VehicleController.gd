@@ -3,6 +3,7 @@ class_name VehicleController
 
 const VehicleAudioControllerScript = preload("res://scripts/vehicles/VehicleAudioController.gd")
 const WHEEL_CORNERS := ["front.left", "front.right", "rear.left", "rear.right"]
+const DIRECTION_CHANGE_SPEED_MPS := 1.5
 
 var model: Node3D
 var route_world: WorldBuilder
@@ -293,10 +294,17 @@ func _physics_process(delta: float) -> void:
 	steering = _steering
 
 	var forward_speed := linear_velocity.dot(-global_transform.basis.z)
-	_is_reversing = reverse_input > 0.0 and forward_speed <= 0.8
 	var braking := brake_input
-	if reverse_input > 0.0 and forward_speed > 0.8:
-		braking = maxf(braking, reverse_input)
+	if reverse_input > 0.0:
+		if forward_speed > DIRECTION_CHANGE_SPEED_MPS:
+			braking = maxf(braking, reverse_input)
+		else:
+			_is_reversing = true
+	elif _is_reversing:
+		if forward_speed < -DIRECTION_CHANGE_SPEED_MPS:
+			braking = maxf(braking, throttle_input)
+		else:
+			_is_reversing = false
 	var handbrake := handbrake_input
 	for wheel in _vehicle_wheels:
 		var rear_handbrake := handbrake * definition.handbrake_force if not wheel.use_as_steering else 0.0
@@ -307,8 +315,8 @@ func _physics_process(delta: float) -> void:
 	brake = 0.0
 	if braking > 0.01 or not ignition_on:
 		engine_force = 0.0
-	elif reverse_input > 0.0:
-		engine_force = _calculate_engine_force(reverse_input, true)
+	elif _is_reversing:
+		engine_force = _calculate_engine_force(reverse_input, true) if reverse_input > 0.0 else 0.0
 	else:
 		engine_force = _calculate_engine_force(_throttle * (1.0 - _clutch_input), false)
 	_apply_road_loads()
@@ -326,7 +334,7 @@ func _calculate_engine_force(throttle: float, reversing: bool) -> float:
 			driven_wheel_count += 1
 	var output_force := definition.peak_torque_nm * torque_multiplier * ratio * definition.final_drive_ratio * definition.drivetrain_efficiency / definition.wheel_radius_m
 	output_force /= float(maxi(driven_wheel_count, 1))
-	return -output_force * throttle if reversing else output_force * throttle
+	return output_force * throttle if reversing else -output_force * throttle
 
 func _update_transmission(delta: float, throttle_input: float) -> void:
 	if definition == null or definition.electric_motor:

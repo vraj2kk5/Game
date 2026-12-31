@@ -1,4 +1,14 @@
-# Testing Report — APEX HORIZON Open-World Driving Simulator
+# Testing Report — APEX HORIZON
+
+## Godot 4.5 current-branch verification
+- Godot editor scan: **PASS**.
+- Structural and physics validation (`godot-project/tests/run_validation.gd`): **PASS**. The generated route measured 4,024.79 m; road and terrain collision/PBR checks, all three vehicle definitions, wheel contact, forward acceleration direction, braking, and both direction-change interlocks passed.
+- Physics drive measurements: peak speed 21.32 m/s; braking reduced speed from 21.32 to 20.21 m/s over one second. These are headless physics measurements, not FPS or visual-quality results.
+- Main-scene headless run (`--quit-after 300`): **PASS**.
+- Local asset pipeline: **PASS**, 37 assets validated.
+- Graphical gameplay screenshots, rendered performance, and in-game audio playback remain unverified; see [Godot visual verification](godot-project/VISUAL_VERIFICATION.md).
+
+The following sections are historical results for the legacy web/Electron implementation. They are not Godot runtime results.
 
 ## 1. Automated Testing (`Vitest` — `npm test`)
 All **10 automated tests** across 2 test suites passed (`tests/physics.test.ts` and `tests/catalog_save.test.ts`):

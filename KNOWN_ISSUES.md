@@ -1,7 +1,11 @@
 # Known Issues
 
-- No licensed external `.glb` vehicle or interior assets are bundled.
-- The GLB loader attaches optional external meshes when available; it does not yet replace or hide procedural meshes.
-- The Electron app uses the default Electron icon until a project icon is added.
-- Windows executables are unsigned because no code-signing certificate is configured.
-- Physics, traffic, weather, and browser gameplay require interactive verification for measured quality and FPS results.
+## Godot 4.5 current branch
+- The three local CC0 vehicles load and drive, but their generated models and cabin geometry have not passed a visual fidelity review and are not production-grade automotive assets.
+- No fresh gameplay screenshots have been captured or reviewed; the existing screenshots show an earlier blockout.
+- Renderer comparisons, graphical FPS/frame-time, resource utilization, scene-loading time, and audible gameplay output remain unverified.
+- The project's Compatibility renderer is configured, but Compatibility, Mobile, and Forward+ have not been benchmarked.
+
+## Legacy web/Electron implementation
+- The web vehicle meshes are procedural; optional GLB loading does not replace those meshes.
+- The Electron app uses the default icon and Windows executables are unsigned because no signing certificate is configured.

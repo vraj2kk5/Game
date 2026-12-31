@@ -1,5 +1,15 @@
 # Development Progress — Open-World Driving Simulator
 
+> The TypeScript/Three.js and Electron phases below are historical work on the legacy web implementation. The active development branch is `godot-realism-overhaul`; its verified status is summarized first.
+
+## Current Godot branch status
+- [x] Godot 4.5 route, heightfield terrain, local CC0 PBR maps, three CC0 vehicle definitions, and procedural engine audio are integrated.
+- [x] Corrected drivetrain force direction so positive throttle moves the car along its route heading; added physics regressions for forward/reverse interlocks.
+- [x] Headless validation passes for the 4,024.79 m route, vehicle fleet, forward driving, braking, reset, and both direction changes.
+- [x] Main scene completed a 300-frame headless run; the asset pipeline validated 37 local assets.
+- [ ] Vehicle/cockpit fidelity and the eight-view gameplay screenshot gate remain open pending genuine graphical capture and review.
+- [ ] Rendered FPS, frame time, draw calls, resource utilization, renderer comparisons, and audible gameplay output remain unverified.
+
 ## Phase 1 — Project Audit & Stabilization
 - [x] **Workspace Audit**: Inspected `/home/antigravity`. No pre-existing project files or connected repositories were present; initialized a clean, modular TypeScript + Three.js + WebGL2 + Web Audio API + Electron project in `/home/antigravity/open-world-driving-sim`.
 - [x] **Technology Stack Selected**: Three.js (WebGL2), TypeScript 5, Vite 6, Vitest 2, Web Audio API, Electron (`electron-builder`).
@@ -39,25 +49,26 @@
 - Vehicle 3D meshes are procedural parametric models (zero paid/pirated external `.glb` assets); custom `.glb` models can be plugged into `VehicleBuilder.ts` if desired.
 - Windows `.exe` packaging (`npm run build:win`) is configured via `electron-builder.yml` and ready to run on Windows 11.
 
-## Godot Realism Overhaul (Started)
+## Godot Realism Overhaul (current branch)
 - [x] Created `godot-realism-overhaul` branch.
 - [x] Replaced the monolithic scene entry with modular core, world, vehicle, camera and HUD scripts.
 - [x] Removed automatic cockpit switching; capture requires `--capture-screenshots`.
 - [x] Replaced generic `ui_*` vehicle controls with dedicated InputMap actions.
 - [x] Added resource validation and asset integrity tooling.
-- [x] Verified the native scene with 300-frame headless startup and live GUI launch.
-- [ ] Final realistic vehicle cockpit, PBR materials, spline road and terrain remain incomplete.
+- [x] Verified the native scene with a 300-frame headless run.
+- [ ] GUI gameplay capture remains blocked: the supported capture path returned no image.
+- [ ] Vehicle/cockpit visual fidelity and the graphical quality gate remain incomplete; the spline road, heightfield terrain, and PBR foundations are present but have not passed visual review.
 
 ## Godot Visual Quality Gate — Current Implementation
 - [x] Replaced the short hand-authored road with a 4 km Curve3D/Path3D route, sampled asphalt meshes, UVs, lane markings, shoulders, collision meshes, junction spurs, and a four-lane divided section.
 - [x] Replaced the flat ground plane with a triangulated noise heightfield and matching trimesh collision; instanced roadside tree meshes and generated exposed-rock/soil surfaces.
 - [x] Downloaded and locally integrated CC0 ambientCG asphalt, soil, and rock PBR maps plus a CC0 Poly Haven daytime HDRI; added asset manifest entries and HDR validation.
-- [x] Added procedural RPM-driven engine audio, automatic/manual gear selection, smoothed throttle/steering, brake/reverse separation, reset, lights, indicators, daytime/nighttime switching, and a reflection probe.
+- [x] Added procedural RPM-driven engine audio, automatic/manual gear selection, smoothed throttle/steering, corrected drivetrain direction, brake/reverse interlocks, reset, lights, indicators, daytime/nighttime switching, and a reflection probe.
 - [ ] A high-quality licensed vehicle and detailed production-ready cockpit have not been acquired. Existing imported car/building/tree assets remain low-detail; no visual quality-gate pass is claimed.
 - [ ] Actual GUI gameplay screenshots, sustained driving/collision tests, renderer A/B measurements, and FPS/frame-time benchmark are pending.
-- [ ] This Windows environment has an AMD Ryzen 7 4800H and NVIDIA GTX 1650; no benchmark result is claimed until the game is run and measured.
+- [ ] This Windows environment has an AMD Ryzen 7 4800H and NVIDIA GTX 1650; no graphical performance result is claimed until a rendered benchmark is captured.
 
-## Phase 8-9 Verification Pass (2026-12-31)
+## Historical web/Electron verification pass (2026-12-31; not the current Godot branch)
 - [x] Fixed Vitest jsdom storage setup; baseline suite restored to 10/10 passing.
 - [x] Verified remote HEAD is `2540f6cd3f36cff78041605eda4d6624e99eae41`.
 - [x] Expanded the vehicle catalog from 17 to 30 distinct fictional/inspired configurations.
