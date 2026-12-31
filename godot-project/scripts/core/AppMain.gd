@@ -4,6 +4,7 @@ var world
 var vehicle
 var camera_rig
 var hud
+var main_menu
 var _vehicle_definitions: Array[VehicleDefinition] = []
 var _vehicle_index := 0
 var _capture_in_progress := false
@@ -32,6 +33,35 @@ func _ready() -> void:
 	camera_rig = load("res://scripts/cameras/CameraRig.gd").new()
 	add_child(camera_rig)
 	camera_rig.bind(vehicle)
+	main_menu = load("res://scripts/ui/MainMenu.gd").new()
+	add_child(main_menu)
+	main_menu.setup(_vehicle_definitions, _vehicle_index)
+	main_menu.vehicle_selected.connect(func(id: StringName) -> void:
+		_vehicle_index = _find_vehicle_index(id)
+		vehicle.build(world, _vehicle_definitions[_vehicle_index])
+		vehicle.reset_to_route()
+		camera_rig.bind(vehicle)
+		hud.bind(vehicle)
+	)
+	main_menu.paint_selected.connect(func(c: Color) -> void:
+		if vehicle != null:
+			vehicle.set_paint_color(c)
+	)
+	main_menu.profile_selected.connect(func(p: int) -> void:
+		if vehicle != null:
+			vehicle.driving_profile = p
+	)
+	main_menu.time_toggled.connect(func() -> void:
+		if world != null:
+			world.set_night_mode(not world_environment_is_night())
+	)
+	main_menu.weather_toggled.connect(func() -> void:
+		if world != null:
+			_road_wetness = 1.0 - _road_wetness
+			world.set_road_wetness(_road_wetness)
+			if vehicle != null:
+				vehicle.set_surface_wetness(_road_wetness)
+	)
 
 	hud = load("res://scripts/ui/HUD.gd").new()
 	add_child(hud)
@@ -41,6 +71,9 @@ func _ready() -> void:
 		call_deferred("_apply_debug_capture_arguments")
 
 func _input(event: InputEvent) -> void:
+	if event is InputEventKey and event.pressed and not event.echo and event.keycode == KEY_ESCAPE and main_menu != null:
+		main_menu.toggle_menu()
+		return
 	if event.is_action_pressed("reset_vehicle") and vehicle != null:
 		vehicle.reset_to_route()
 	if event.is_action_pressed("capture_screenshot", false) and OS.has_feature("debug"):
@@ -87,6 +120,35 @@ func _switch_vehicle() -> void:
 	camera_rig = load("res://scripts/cameras/CameraRig.gd").new()
 	add_child(camera_rig)
 	camera_rig.bind(vehicle)
+	main_menu = load("res://scripts/ui/MainMenu.gd").new()
+	add_child(main_menu)
+	main_menu.setup(_vehicle_definitions, _vehicle_index)
+	main_menu.vehicle_selected.connect(func(id: StringName) -> void:
+		_vehicle_index = _find_vehicle_index(id)
+		vehicle.build(world, _vehicle_definitions[_vehicle_index])
+		vehicle.reset_to_route()
+		camera_rig.bind(vehicle)
+		hud.bind(vehicle)
+	)
+	main_menu.paint_selected.connect(func(c: Color) -> void:
+		if vehicle != null:
+			vehicle.set_paint_color(c)
+	)
+	main_menu.profile_selected.connect(func(p: int) -> void:
+		if vehicle != null:
+			vehicle.driving_profile = p
+	)
+	main_menu.time_toggled.connect(func() -> void:
+		if world != null:
+			world.set_night_mode(not world_environment_is_night())
+	)
+	main_menu.weather_toggled.connect(func() -> void:
+		if world != null:
+			_road_wetness = 1.0 - _road_wetness
+			world.set_road_wetness(_road_wetness)
+			if vehicle != null:
+				vehicle.set_surface_wetness(_road_wetness)
+	)
 	hud.bind(vehicle)
 	previous_vehicle.queue_free()
 

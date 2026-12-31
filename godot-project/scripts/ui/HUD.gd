@@ -10,6 +10,7 @@ var _performance_visible := false
 var _performance_elapsed := 0.0
 var _performance_frames := 0
 var _performance_worst_frame_s := 0.0
+var _hud_mode := 0 # 0 = Detailed, 1 = Minimal, 2 = Hidden
 
 func bind(target: VehicleController) -> void:
 	vehicle = target
@@ -50,6 +51,14 @@ func _build_hud() -> void:
 	_performance_label.visible = false
 	layout.add_child(_performance_label)
 	add_child(_panel)
+
+func _input(event: InputEvent) -> void:
+	if event is InputEventKey and event.pressed and not event.echo and event.keycode == KEY_H:
+		_hud_mode = (_hud_mode + 1) % 3
+		if _panel != null:
+			_panel.visible = _hud_mode != 2
+		if _status != null:
+			_status.visible = _hud_mode == 0
 
 func _process(delta: float) -> void:
 	if vehicle == null or _panel == null or vehicle.definition == null:
