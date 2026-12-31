@@ -7,6 +7,7 @@
 - Fixed service braking being overwritten by `VehicleBody3D.brake = 0`; calibrated dry braking per vehicle and added wet-grip, progressive-braking, and rear-only handbrake behavior.
 - Added visible wet-road material/grip toggle and F12/debug-command screenshot capture after rendered frames, saved under `user://diagnostics`.
 - Configured a clearcoat layer on the licensed vehicle models' customizable paint surfaces while preserving their imported PBR materials.
+- Added an F3 debug overlay for live performance sampling without claiming unmeasured graphical results.
 
 ## 2026-12-31 — Phase 8-9 verification pass
 - Restored Vitest jsdom/localStorage test infrastructure.

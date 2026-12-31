@@ -25,6 +25,7 @@ var action_keys := {
 	"vehicle_next": [KEY_V],
 	"capture_screenshot": [KEY_F12],
 	"wet_road_toggle": [KEY_O],
+	"toggle_performance": [KEY_F3],
 }
 
 func _ready() -> void:

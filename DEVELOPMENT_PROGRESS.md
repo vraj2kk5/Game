@@ -8,9 +8,10 @@
 - [x] Fixed body-level braking being reset to zero after wheel brake values were assigned; calibrated service brakes per vehicle and verified 100–0, 60–0, progressive, handbrake, and reduced-grip wet stops.
 - [x] Headless validation passes for the 4,024.79 m route, vehicle fleet, forward driving, braking, reset, and both direction changes.
 - [x] Added F12/debug-command viewport capture after `RenderingServer.frame_post_draw`, saving to `user://diagnostics`; graphical capture has not yet been exercised.
+- [x] Added an F3 debug overlay for observed FPS/frame times, draw calls, and renderer-reported video memory; graphical measurements have not yet been recorded.
 - [x] Main scene completed a 300-frame headless run; the asset pipeline validated 37 local assets.
 - [ ] Vehicle/cockpit fidelity and the eight-view gameplay screenshot gate remain open pending genuine graphical capture and review.
-- [ ] Rendered screenshots, FPS, frame time, draw calls, resource utilization, renderer comparisons, and audible gameplay output remain unverified.
+- [ ] Rendered screenshots, measured performance, CPU/GPU utilization, renderer comparisons, and audible gameplay output remain unverified.
 
 ## Phase 1 — Project Audit & Stabilization
 - [x] **Workspace Audit**: Inspected `/home/antigravity`. No pre-existing project files or connected repositories were present; initialized a clean, modular TypeScript + Three.js + WebGL2 + Web Audio API + Electron project in `/home/antigravity/open-world-driving-sim`.

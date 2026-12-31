@@ -21,6 +21,7 @@ Controls:
 - `Y`: toggle day/night
 - `O`: toggle wet-road appearance and reduced tire/brake grip
 - `F12` (debug builds): capture the rendered viewport after frame rendering completes; images are written under `user://diagnostics`
+- `F3` (debug builds): toggle the live performance overlay; average/minimum observed FPS, frame time, draw calls, and renderer-reported video memory are measured since the last toggle
 
 ## Validation
 Run the structural/runtime checks with:

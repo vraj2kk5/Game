@@ -31,6 +31,8 @@ func _run_validation() -> void:
 	await process_frame
 	check(InputMap.has_action("capture_screenshot"), "Debug screenshot action was not registered.")
 	check(InputMap.has_action("wet_road_toggle"), "Wet-road toggle action was not registered.")
+	check(InputMap.has_action("toggle_performance"), "Debug performance overlay action was not registered.")
+	await validate_performance_overlay()
 	await validate_generated_world()
 	await physics_frame
 	await validate_vehicle_fleet(root.get_node("WorldBuilder"))
@@ -48,6 +50,15 @@ func _run_validation() -> void:
 			push_error(failure)
 		print("SCENE_VALIDATION_FAIL")
 		quit(1)
+
+func validate_performance_overlay() -> void:
+	var performance_hud = load("res://scripts/ui/HUD.gd").new()
+	root.add_child(performance_hud)
+	performance_hud._build_hud()
+	performance_hud._update_performance_overlay(1.0 / 60.0)
+	check(performance_hud._performance_label.text.contains("Draw calls / VRAM:"), "Performance overlay did not report renderer metrics.")
+	performance_hud.queue_free()
+	await process_frame
 
 func validate_generated_world() -> void:
 	var world_builder = load("res://scripts/world/WorldBuilder.gd").new()
