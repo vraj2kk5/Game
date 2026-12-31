@@ -148,7 +148,7 @@ func _build_camera_anchors() -> void:
 		anchor_root = model
 	var half_length := definition.dimensions_m.z * 0.5
 	_add_camera_anchor(anchor_root, &"cockpit", definition.driver_eye_position)
-	_add_camera_anchor(anchor_root, &"chase", Vector3(0.0, definition.dimensions_m.y * 0.72, half_length + 4.6))
+	_add_camera_anchor(anchor_root, &"chase", Vector3(0.0, maxf(1.85, definition.dimensions_m.y * 1.35), half_length + 3.6))
 	_add_camera_anchor(anchor_root, &"bonnet", Vector3(0.0, definition.dimensions_m.y * 0.78, -half_length * 0.32))
 	_add_camera_anchor(anchor_root, &"bumper", Vector3(0.0, definition.dimensions_m.y * 0.36, -half_length * 0.58))
 	_add_camera_anchor(anchor_root, &"rear", Vector3(0.0, definition.dimensions_m.y * 0.65, half_length + 0.35))
@@ -280,6 +280,8 @@ func shift_down() -> void:
 		_shift_event = true
 
 func _physics_process(delta: float) -> void:
+	if _mirror_cam != null:
+		_mirror_cam.global_transform = global_transform * Transform3D(Basis.from_euler(Vector3(0.0, PI, 0.0)), Vector3(0.0, definition.dimensions_m.y * 0.78, 0.25))
 	if not initialized:
 		return
 	if Input.is_action_just_pressed("ignition"):
@@ -444,19 +446,56 @@ func set_paint_color(color: Color) -> void:
 	if not _apply_paint_color_recursive(model, color):
 		push_error("Vehicle has no matching customizable paint material: " + String(definition.identifier))
 
+var _mirror_viewport: SubViewport = null
+var _mirror_cam: Camera3D = null
+var _mirror_material: StandardMaterial3D = null
+
+func _ensure_mirror_rig() -> void:
+	if _mirror_viewport != null:
+		return
+	_mirror_viewport = SubViewport.new()
+	_mirror_viewport.name = "RearMirrorViewport"
+	_mirror_viewport.size = Vector2i(320, 144)
+	_mirror_viewport.render_target_update_mode = SubViewport.UPDATE_ALWAYS
+	_mirror_cam = Camera3D.new()
+	_mirror_cam.name = "RearMirrorCamera"
+	_mirror_cam.fov = 58.0
+	_mirror_viewport.add_child(_mirror_cam)
+	add_child(_mirror_viewport)
+
+	_mirror_material = StandardMaterial3D.new()
+	_mirror_material.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	_mirror_material.albedo_texture = _mirror_viewport.get_texture()
+	_mirror_material.uv1_scale = Vector3(-1.0, 1.0, 1.0)
+
 func _prepare_paint_materials(parent: Node) -> void:
+	_ensure_mirror_rig()
 	if parent is MeshInstance3D:
 		var mesh_instance := parent as MeshInstance3D
 		if mesh_instance.mesh != null:
 			for surface in range(mesh_instance.mesh.get_surface_count()):
 				var material := mesh_instance.get_active_material(surface) as StandardMaterial3D
-				if material == null or not definition.customizable_material_slots.has(material.resource_name):
+				if material == null:
 					continue
-				var paint := material.duplicate() as StandardMaterial3D
-				paint.clearcoat_enabled = true
-				paint.clearcoat = 0.72
-				paint.clearcoat_roughness = 0.2
-				mesh_instance.set_surface_override_material(surface, paint)
+				var mat_name := material.resource_name.to_lower()
+				if "mirror" in mat_name and _mirror_material != null:
+					mesh_instance.set_surface_override_material(surface, _mirror_material)
+				elif "glass" in mat_name or "window" in mat_name or "windshield" in mat_name:
+					var glass := material.duplicate() as StandardMaterial3D
+					glass.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+					glass.albedo_color = Color(0.72, 0.84, 0.92, 0.22)
+					glass.roughness = 0.06
+					glass.metallic = 0.15
+					glass.cull_mode = BaseMaterial3D.CULL_DISABLED
+					mesh_instance.set_surface_override_material(surface, glass)
+				elif definition.customizable_material_slots.has(material.resource_name):
+					var paint := material.duplicate() as StandardMaterial3D
+					paint.clearcoat_enabled = true
+					paint.clearcoat = 0.88
+					paint.clearcoat_roughness = 0.08
+					paint.metallic = 0.35
+					paint.roughness = 0.22
+					mesh_instance.set_surface_override_material(surface, paint)
 	for child in parent.get_children():
 		_prepare_paint_materials(child)
 
@@ -485,7 +524,8 @@ func reset_to_route() -> void:
 		var start: Vector3 = route_world.get_start_position()
 		var route_length: float = route_world.route.get_baked_length()
 		var forward: Vector3 = route_world.get_forward_at(route_length * 0.5)
-		global_position = start + Vector3.UP * 0.025
+		var side := Vector3(-forward.z, 0.0, forward.x).normalized()
+		global_position = start - side * 2.8 + Vector3.UP * 0.05
 		global_basis = Basis.looking_at(forward, Vector3.UP)
 	linear_velocity = Vector3.ZERO
 	angular_velocity = Vector3.ZERO

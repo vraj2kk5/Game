@@ -44,6 +44,12 @@ func set_mode(next_mode: String) -> void:
 		push_error("Unsupported vehicle camera mode: " + next_mode)
 		return
 	mode = next_mode
+	if mode == "chase" and vehicle != null:
+		var chase_anchor := vehicle.get_camera_anchor(&"chase")
+		if chase_anchor != null:
+			chase.global_position = chase_anchor.global_position
+			var look_target := vehicle.global_position + Vector3.UP * vehicle.definition.dimensions_m.y * 0.55
+			chase.look_at(look_target, Vector3.UP)
 	for camera_mode in _cameras:
 		(_cameras[camera_mode] as Camera3D).current = String(camera_mode) == mode
 	vehicle.set_cabin_audio_mode(mode == "cockpit")

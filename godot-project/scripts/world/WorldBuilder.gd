@@ -46,6 +46,7 @@ func _build_environment() -> void:
 	day_sky = Sky.new()
 	var panorama := PanoramaSkyMaterial.new()
 	panorama.panorama = load("res://assets/environment/kloppenheim_06_puresky_1k.hdr")
+	panorama.energy_multiplier = 0.55
 	day_sky.sky_material = panorama
 	night_sky = Sky.new()
 	var night_material := ProceduralSkyMaterial.new()
@@ -56,10 +57,12 @@ func _build_environment() -> void:
 	night_sky.sky_material = night_material
 	environment.sky = day_sky
 	environment.ambient_light_source = Environment.AMBIENT_SOURCE_SKY
-	environment.ambient_light_energy = 0.72
+	environment.ambient_light_energy = 0.35
 	environment.tonemap_mode = Environment.TONE_MAPPER_ACES
-	environment.tonemap_exposure = 1.0
-	environment.tonemap_white = 6.0
+	environment.tonemap_exposure = 0.85
+	environment.tonemap_white = 4.0
+	environment.ssao_enabled = true
+	environment.ssao_intensity = 1.2
 	environment.ssr_enabled = false
 	environment.sdfgi_enabled = false
 	environment.fog_enabled = true
@@ -96,8 +99,8 @@ func set_night_mode(enabled: bool) -> void:
 	if world_environment == null or sun == null:
 		return
 	world_environment.environment.sky = night_sky if enabled else day_sky
-	sun.light_energy = 0.0 if enabled else 1.15
-	world_environment.environment.ambient_light_energy = 0.23 if enabled else 0.72
+	sun.light_energy = 0.0 if enabled else 1.45
+	world_environment.environment.ambient_light_energy = 0.18 if enabled else 0.35
 	world_environment.environment.fog_light_color = Color(0.045, 0.06, 0.08) if enabled else Color(0.58, 0.65, 0.68)
 
 func set_road_wetness(wetness: float) -> void:
@@ -138,20 +141,20 @@ func _build_terrain() -> void:
 		for x_index in range(columns - 1):
 			var index := z_index * columns + x_index
 			var next_row := index + columns
-			_append_terrain_triangle(indices, index, next_row, index + 1)
-			_append_terrain_triangle(indices, index + 1, next_row, next_row + 1)
+			_append_terrain_triangle(indices, index, index + 1, next_row)
+			_append_terrain_triangle(indices, index + 1, next_row + 1, next_row)
 			var first_slope := (normals[index].y + normals[next_row].y + normals[index + 1].y) / 3.0
 			var second_slope := (normals[index + 1].y + normals[next_row].y + normals[next_row + 1].y) / 3.0
 			var first_height := (vertices[index].y + vertices[next_row].y + vertices[index + 1].y) / 3.0
 			var second_height := (vertices[index + 1].y + vertices[next_row].y + vertices[next_row + 1].y) / 3.0
-			if first_slope < 0.985 or first_height > 18.0:
-				_append_terrain_triangle(rock_indices, index, next_row, index + 1)
+			if first_slope < 0.92 or first_height > 26.0:
+				_append_terrain_triangle(rock_indices, index, index + 1, next_row)
 			else:
-				_append_terrain_triangle(ground_indices, index, next_row, index + 1)
-			if second_slope < 0.985 or second_height > 18.0:
-				_append_terrain_triangle(rock_indices, index + 1, next_row, next_row + 1)
+				_append_terrain_triangle(ground_indices, index, index + 1, next_row)
+			if second_slope < 0.92 or second_height > 26.0:
+				_append_terrain_triangle(rock_indices, index + 1, next_row + 1, next_row)
 			else:
-				_append_terrain_triangle(ground_indices, index + 1, next_row, next_row + 1)
+				_append_terrain_triangle(ground_indices, index + 1, next_row + 1, next_row)
 
 	var terrain := StaticBody3D.new()
 	terrain.name = "HeightfieldTerrain"
@@ -265,10 +268,10 @@ func _build_highway_section(parent: Node3D) -> void:
 		_add_road_line(parent, side_sign * 7.0, 0.075, Color(0.88, 0.88, 0.83), 0.0, end_distance - start_distance, "HighwayEdgeLine", start_distance)
 
 	var median := BoxMesh.new()
-	median.size = Vector3(1.35, 0.72, 8.0)
+	median.size = Vector3(0.65, 0.55, 8.35)
 	var median_material := StandardMaterial3D.new()
-	median_material.albedo_color = Color(0.48, 0.49, 0.46)
-	median_material.roughness = 0.86
+	median_material.albedo_color = Color(0.56, 0.57, 0.55)
+	median_material.roughness = 0.88
 	median.material = median_material
 	var median_instances := MultiMeshInstance3D.new()
 	median_instances.name = "HighwayConcreteMedian"
@@ -407,13 +410,14 @@ func _asphalt_material() -> StandardMaterial3D:
 	material.albedo_texture = load("res://assets/materials/asphalt/Asphalt013_1K-JPG_Color.jpg")
 	material.normal_enabled = true
 	material.normal_texture = load("res://assets/materials/asphalt/Asphalt013_1K-JPG_NormalGL.jpg")
+	material.normal_scale = 1.25
 	material.roughness_texture = load("res://assets/materials/asphalt/Asphalt013_1K-JPG_Roughness.jpg")
 	material.heightmap_enabled = true
 	material.heightmap_texture = load("res://assets/materials/asphalt/Asphalt013_1K-JPG_Displacement.jpg")
 	material.heightmap_scale = 0.012
 	material.roughness = 0.89
 	material.texture_filter = BaseMaterial3D.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS_ANISOTROPIC
-	material.albedo_color = Color.WHITE.lerp(Color(0.55, 0.59, 0.63), _road_wetness)
+	material.albedo_color = Color(0.62, 0.64, 0.66).lerp(Color(0.32, 0.35, 0.38), _road_wetness)
 	_asphalt_materials.append(material)
 	return material
 
@@ -455,8 +459,8 @@ func _ribbon_mesh(left: float, right: float, start_distance: float, end_distance
 		if index < sample_count - 1:
 			var base := index * 2
 			indices.append_array(PackedInt32Array([
-				base, base + 1, base + 2,
-				base + 1, base + 3, base + 2
+				base, base + 2, base + 1,
+				base + 1, base + 2, base + 3
 			]))
 	return _mesh_from_arrays(vertices, normals, uvs, indices, material)
 
