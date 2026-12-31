@@ -22,6 +22,7 @@ var action_keys := {
 	"reset_vehicle": [KEY_BACKSPACE],
 	"transmission_mode": [KEY_T],
 	"day_night": [KEY_Y],
+	"vehicle_next": [KEY_V],
 }
 
 func _ready() -> void:

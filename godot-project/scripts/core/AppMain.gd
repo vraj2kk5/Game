@@ -4,6 +4,8 @@ var world
 var vehicle
 var camera_rig
 var hud
+var _vehicle_definitions: Array[VehicleDefinition] = []
+var _vehicle_index := 0
 
 func _ready() -> void:
 	var input_manager = load("res://scripts/core/InputManager.gd").new()
@@ -12,11 +14,16 @@ func _ready() -> void:
 	add_child(world)
 	world.build()
 
+	_vehicle_definitions = VehicleRegistry.all_definitions()
+	if _vehicle_definitions.is_empty():
+		push_error("Vehicle registry is empty; cannot start the driving scene.")
+		return
 	vehicle = load("res://scripts/vehicles/VehicleController.gd").new()
 	add_child(vehicle)
-	vehicle.build(world)
+	_vehicle_index = _find_vehicle_index(VehicleRegistry.DEFAULT_VEHICLE)
+	vehicle.build(world, _vehicle_definitions[_vehicle_index])
 	var start_position: Vector3 = world.get_start_position()
-	var route_forward: Vector3 = world.get_forward_at(2000.0)
+	var route_forward: Vector3 = world.get_forward_at(world.route.get_baked_length() * 0.5)
 	vehicle.position = start_position + Vector3.UP * 1.0
 	vehicle.rotation.y = atan2(-route_forward.x, -route_forward.z)
 
@@ -36,6 +43,42 @@ func _input(event: InputEvent) -> void:
 		vehicle.reset_to_route()
 	if event.is_action_pressed("day_night") and world != null:
 		world.set_night_mode(not world_environment_is_night())
+	if event.is_action_pressed("vehicle_next"):
+		_switch_vehicle()
+
+func _find_vehicle_index(identifier: StringName) -> int:
+	for index in range(_vehicle_definitions.size()):
+		if _vehicle_definitions[index].identifier == identifier:
+			return index
+	return 0
+
+func _switch_vehicle() -> void:
+	if _vehicle_definitions.size() < 2:
+		return
+	_vehicle_index = (_vehicle_index + 1) % _vehicle_definitions.size()
+	var next_vehicle := load("res://scripts/vehicles/VehicleController.gd").new() as VehicleController
+	add_child(next_vehicle)
+	next_vehicle.build(world, _vehicle_definitions[_vehicle_index])
+	if not next_vehicle.initialized:
+		next_vehicle.queue_free()
+		_vehicle_index = (_vehicle_index - 1 + _vehicle_definitions.size()) % _vehicle_definitions.size()
+		return
+	var previous_vehicle: VehicleController = vehicle
+	previous_vehicle.freeze = true
+	previous_vehicle.collision_layer = 0
+	previous_vehicle.collision_mask = 0
+	next_vehicle.reset_to_route()
+	next_vehicle.global_transform = previous_vehicle.global_transform
+	next_vehicle.linear_velocity = previous_vehicle.linear_velocity
+	next_vehicle.angular_velocity = previous_vehicle.angular_velocity
+	vehicle = next_vehicle
+	if camera_rig != null:
+		camera_rig.queue_free()
+	camera_rig = load("res://scripts/cameras/CameraRig.gd").new()
+	add_child(camera_rig)
+	camera_rig.bind(vehicle)
+	hud.bind(vehicle)
+	previous_vehicle.queue_free()
 
 func world_environment_is_night() -> bool:
 	return world.world_environment.environment.sky == world.night_sky

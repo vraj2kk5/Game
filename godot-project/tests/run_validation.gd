@@ -6,10 +6,20 @@ func _init() -> void:
 	call_deferred("_run_validation")
 
 func _run_validation() -> void:
+	print("SCENE_VALIDATION_START")
 	check_file("res://scripts/vehicles/VehicleController.gd")
+	check_file("res://scripts/vehicles/VehicleDefinition.gd")
+	check_file("res://scripts/vehicles/VehicleRegistry.gd")
+	check_file("res://scripts/vehicles/VehicleAudioController.gd")
 	check_file("res://scripts/cameras/CameraRig.gd")
 	check_file("res://scripts/world/WorldBuilder.gd")
 	check_file("res://assets/vehicles/sports_uncompressed.glb")
+	check_file("res://assets/vehicles/coupe72_sports.glb")
+	check_file("res://assets/vehicles/suv90_cc0.glb")
+	check_file("res://assets/vehicles/evsedan24_everyday.glb")
+	check_file("res://resources/vehicles/sports_coupe72.tres")
+	check_file("res://resources/vehicles/suv90.tres")
+	check_file("res://resources/vehicles/everyday_evsedan24.tres")
 	check_file("res://assets/environment/building-a.glb")
 	check_file("res://assets/environment/tree.glb")
 	check_file("res://assets/materials/asphalt/Asphalt013_1K-JPG_Color.jpg")
@@ -21,9 +31,11 @@ func _run_validation() -> void:
 	await process_frame
 	await validate_generated_world()
 	await physics_frame
+	await validate_vehicle_fleet(root.get_node("WorldBuilder"))
 	await validate_vehicle()
 	for child in root.get_children():
 		child.queue_free()
+	await process_frame
 	await process_frame
 
 	if failures.is_empty():
@@ -79,6 +91,43 @@ func validate_generated_world() -> void:
 	check(world_builder.world_environment.environment.sky == world_builder.night_sky, "Night lighting did not switch.")
 	world_builder.set_night_mode(false)
 
+func validate_vehicle_fleet(world_builder: WorldBuilder) -> void:
+	var definitions := VehicleRegistry.all_definitions()
+	check(definitions.size() == 3, "Vehicle registry does not expose all three configured vehicles.")
+	for definition in definitions:
+		var candidate := load("res://scripts/vehicles/VehicleController.gd").new() as VehicleController
+		root.add_child(candidate)
+		candidate.build(world_builder, definition)
+		check(candidate.initialized, "Vehicle failed to initialize: " + String(definition.identifier))
+		if candidate.initialized:
+			check(definition.torque_curve.sample_baked(0.5) > 0.0, "Vehicle torque curve is empty: " + String(definition.identifier))
+			var wheel_count := 0
+			for child in candidate.get_children():
+				if child is VehicleWheel3D:
+					wheel_count += 1
+			check(wheel_count == 4, "Vehicle does not have four physics wheels: " + String(definition.identifier))
+			for anchor_name in [&"cockpit", &"chase", &"bonnet", &"bumper", &"rear"]:
+				check(candidate.get_camera_anchor(anchor_name) != null, "Vehicle camera anchor is missing: " + String(anchor_name))
+			check(candidate._steering_wheel_node != null, "Vehicle steering wheel is missing: " + String(definition.identifier))
+			check(candidate._speed_needle_node != null, "Vehicle speedometer needle is missing: " + String(definition.identifier))
+			candidate.set_paint_color(Color(0.8, 0.12, 0.08))
+			check(_has_paint_override(candidate.model, Color(0.8, 0.12, 0.08)), "Vehicle paint slot did not accept a custom color: " + String(definition.identifier))
+			check(candidate._calculate_engine_force(1.0, false) > 0.0, "Vehicle forward drivetrain is not producing force: " + String(definition.identifier))
+			check(candidate._calculate_engine_force(1.0, true) < 0.0, "Vehicle reverse drivetrain is not producing force: " + String(definition.identifier))
+			candidate.ignition_on = false
+			check(is_zero_approx(candidate._calculate_engine_force(1.0, false)), "Ignition-off forward torque was not gated.")
+			check(is_zero_approx(candidate._calculate_engine_force(1.0, true)), "Ignition-off reverse torque was not gated.")
+			candidate.ignition_on = true
+			candidate.set_cabin_audio_mode(true)
+			candidate.set_cabin_audio_mode(false)
+			if definition.manual_transmission_available:
+				candidate.automatic_transmission = false
+				var gear_before_shift := candidate.gear
+				candidate.shift_up()
+				check(candidate.gear == mini(gear_before_shift + 1, definition.forward_gear_ratios.size()), "Manual upshift did not change gear.")
+		candidate.queue_free()
+		await process_frame
+
 func validate_vehicle() -> void:
 	var vehicle = load("res://scripts/vehicles/VehicleController.gd").new()
 	root.add_child(vehicle)
@@ -92,9 +141,14 @@ func validate_vehicle() -> void:
 		if child is VehicleWheel3D:
 			wheel_count += 1
 	check(wheel_count == 4, "Vehicle is missing one or more physics wheels.")
-	var engine_audio := vehicle.get_node_or_null("EngineAudio") as AudioStreamPlayer
+	var engine_audio := vehicle.find_child("ProceduralVehicleAudio", true, false) as AudioStreamPlayer
 	check(engine_audio != null and engine_audio.stream is AudioStreamGenerator, "RPM engine audio generator is missing.")
 	check(vehicle.global_position.distance_to(world_builder.get_start_position()) < 2.0, "Vehicle reset did not return it to the route.")
+	for _frame in range(4):
+		await physics_frame
+	var initial_contacts := _contacted_wheels(vehicle)
+	print("DRIVE_TEST_INITIAL_CONTACTS: ", initial_contacts, " vehicle=", vehicle.global_position)
+	check(initial_contacts > 0, "Vehicle wheels did not contact the road after reset.")
 	Input.action_press("accelerate")
 	var max_speed := 0.0
 	for _frame in range(240):
@@ -111,19 +165,37 @@ func validate_vehicle() -> void:
 	print("DRIVE_TEST_BRAKE_SPEED_MPS: ", speed_before_braking, " -> ", speed_after_braking)
 	check(max_speed > 3.0, "Vehicle did not accelerate during the physics drive test.")
 	check(speed_after_braking < speed_before_braking, "Vehicle brakes did not reduce speed.")
-	var contacted_wheels := 0
-	for child in vehicle.get_children():
-		if child is VehicleWheel3D and child.is_in_contact():
-			contacted_wheels += 1
-	check(contacted_wheels > 0, "Vehicle wheels did not make physical contact with the road.")
 	vehicle.reset_to_route()
 	check(vehicle.global_position.distance_to(world_builder.get_start_position()) < 2.0, "Vehicle reset did not return it to the route.")
 	var camera_rig = load("res://scripts/cameras/CameraRig.gd").new()
 	root.add_child(camera_rig)
 	camera_rig.bind(vehicle)
+	camera_rig.set_mode("cockpit")
+	check(camera_rig.mode == "cockpit", "Cockpit camera mode could not be selected.")
+	camera_rig.set_mode("chase")
 	var forward: Vector3 = -vehicle.global_transform.basis.z
 	var camera_offset: Vector3 = camera_rig.chase.global_position - vehicle.global_position
 	check(camera_offset.dot(forward) < 0.0, "Chase camera was placed in front of the vehicle.")
+
+func _contacted_wheels(vehicle: VehicleController) -> int:
+	var count := 0
+	for child in vehicle.get_children():
+		if child is VehicleWheel3D and child.is_in_contact():
+			count += 1
+	return count
+
+func _has_paint_override(parent: Node, color: Color) -> bool:
+	if parent is MeshInstance3D:
+		var mesh_instance := parent as MeshInstance3D
+		if mesh_instance.mesh != null:
+			for surface in range(mesh_instance.mesh.get_surface_count()):
+				var material := mesh_instance.get_surface_override_material(surface) as StandardMaterial3D
+				if material != null and material.albedo_color.is_equal_approx(color):
+					return true
+	for child in parent.get_children():
+		if _has_paint_override(child, color):
+			return true
+	return false
 
 func check(condition: bool, message: String) -> void:
 	if not condition:

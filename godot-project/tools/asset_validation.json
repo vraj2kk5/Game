@@ -1,5 +1,5 @@
 {
-  "asset_count": 28,
+  "asset_count": 37,
   "assets": [
     {
       "path": "assets/environment/building-a.glb",
@@ -177,10 +177,52 @@
       "valid": true
     },
     {
+      "path": "assets/vehicles/coupe72_sports.glb",
+      "size": 11462220,
+      "sha256": "68cf5ec348547b20c39e2730f6cb9a8228535021d47a8999068a12ab3b68223c",
+      "extension": ".glb",
+      "valid": true
+    },
+    {
+      "path": "assets/vehicles/coupe72_sports_grain.png",
+      "size": 5151,
+      "sha256": "12525179b0029ca6b0197bf05e5a5e8e03b591a31ac3bbb706f27e320c0bceb0",
+      "extension": ".png",
+      "valid": true
+    },
+    {
+      "path": "assets/vehicles/coupe72_sports_instruments.png",
+      "size": 9920,
+      "sha256": "828756acafb4eb8062093fa2cebc4d3620dcf529f23b2103639d5e93220232c7",
+      "extension": ".png",
+      "valid": true
+    },
+    {
       "path": "assets/vehicles/everyday.glb",
       "size": 659920,
       "sha256": "0392d1fccdf581e1c2546883797cb238830d9970bd578074f8f6dfec56d25fcc",
       "extension": ".glb",
+      "valid": true
+    },
+    {
+      "path": "assets/vehicles/evsedan24_everyday.glb",
+      "size": 12714564,
+      "sha256": "4c67cdc339e59023062af96661337ff700389b6d31919c8c198928b9086c4b61",
+      "extension": ".glb",
+      "valid": true
+    },
+    {
+      "path": "assets/vehicles/evsedan24_everyday_grain.png",
+      "size": 142888,
+      "sha256": "a7620b90566bcf4088929b1857a39c1257e2aab2ab8f9c35afad076b9aa1a6f5",
+      "extension": ".png",
+      "valid": true
+    },
+    {
+      "path": "assets/vehicles/evsedan24_everyday_instruments.png",
+      "size": 9920,
+      "sha256": "b49c5e522bfcecb48da5a27dce042eea5a4cc2e266f7908b6c11d26d803fdf7b",
+      "extension": ".png",
       "valid": true
     },
     {
@@ -195,6 +237,27 @@
       "size": 699132,
       "sha256": "2426ff58aa28307df30eca8156ff637d846e3a687de178faebf495ee69f11134",
       "extension": ".glb",
+      "valid": true
+    },
+    {
+      "path": "assets/vehicles/suv90_cc0.glb",
+      "size": 14379104,
+      "sha256": "d6d93ac42589209ecc16f4c3b8d4de27895c944098cab0a3c36fdb8c901621ca",
+      "extension": ".glb",
+      "valid": true
+    },
+    {
+      "path": "assets/vehicles/suv90_cc0_grain.png",
+      "size": 5151,
+      "sha256": "12525179b0029ca6b0197bf05e5a5e8e03b591a31ac3bbb706f27e320c0bceb0",
+      "extension": ".png",
+      "valid": true
+    },
+    {
+      "path": "assets/vehicles/suv90_cc0_instruments.png",
+      "size": 9920,
+      "sha256": "828756acafb4eb8062093fa2cebc4d3620dcf529f23b2103639d5e93220232c7",
+      "extension": ".png",
       "valid": true
     }
   ]

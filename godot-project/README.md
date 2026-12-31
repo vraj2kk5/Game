@@ -13,7 +13,8 @@ Controls:
 - `S`: brake
 - `R`: reverse
 - `A/D`: steer
-- `C`: cockpit/third-person camera toggle
+- `C`: cycle chase, cockpit, bonnet, bumper, and rear cameras
+- `V`: switch between the coupe, SUV, and EV sedan
 - `Backspace`: reset to the route
 - `L`: headlights; `Q/E`: indicators
 - `N/B`: shift up/down; `T`: toggle automatic/manual transmission
@@ -23,8 +24,9 @@ Controls:
 Run the structural/runtime checks with:
 
 ```powershell
+& 'C:\Godot4\Godot_v4.5-stable_win64_console.exe' --headless --editor --path . --quit
 & 'C:\Godot4\Godot_v4.5-stable_win64_console.exe' --headless --path . --script res://tests/run_validation.gd
 python tools\asset_pipeline.py
 ```
 
-The current licensed car models remain low-detail; no finished high-quality cockpit, vehicle-specific interior, measured renderer comparison, or target-device performance report is claimed. The Compatibility renderer and existing sports GLB still require visual and driving review in the actual game window.
+Three locally stored CC0 vehicle models include cabin geometry and vehicle-specific physics/camera data. Their visual quality, cockpit fidelity, and audible in-game output remain subject to graphical review; no renderer comparison or target-device performance result is claimed.

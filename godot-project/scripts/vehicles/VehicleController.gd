@@ -1,10 +1,13 @@
 extends VehicleBody3D
+class_name VehicleController
+
+const VehicleAudioControllerScript = preload("res://scripts/vehicles/VehicleAudioController.gd")
+const WHEEL_CORNERS := ["front.left", "front.right", "rear.left", "rear.right"]
 
 var model: Node3D
-var route_world
+var route_world: WorldBuilder
+var definition: VehicleDefinition
 var cruise_rpm := 850.0
-var max_rpm := 7200.0
-var gear_ratios := [3.8, 2.5, 1.8, 1.35, 1.05, 0.82]
 var gear := 1
 var initialized := false
 var ignition_on := true
@@ -12,110 +15,207 @@ var headlights_on := false
 var automatic_transmission := true
 var _throttle := 0.0
 var _steering := 0.0
+var _clutch_input := 0.0
 var _indicator_time := 0.0
 var _indicator_side := 0
-var _engine_phase := 0.0
-var _engine_playback: AudioStreamGeneratorPlayback
+var _shift_cooldown := 0.0
+var _shift_event := false
+var _is_reversing := false
+var _audio_controller: Node
+var _vehicle_wheels: Array[VehicleWheel3D] = []
+var _wheel_visual_nodes: Array[Node3D] = []
+var _wheel_visual_bases: Array[Basis] = []
+var _steering_visual_nodes: Array = []
+var _steering_visual_bases: Array[Basis] = []
+var _wheel_spin_angles: Array[float] = []
+var _steering_wheel_node: Node3D
+var _steering_wheel_base := Basis.IDENTITY
+var _speed_needle_node: Node3D
+var _speed_needle_base := Basis.IDENTITY
+var _camera_anchors: Dictionary = {}
+var _headlights: Array[SpotLight3D] = []
+var _brake_lights: Array[OmniLight3D] = []
+var _indicators: Array[OmniLight3D] = []
 
-func build(world_builder = null) -> void:
+func build(world_builder: WorldBuilder = null, vehicle_definition: VehicleDefinition = null) -> void:
 	route_world = world_builder
-	mass = 1450.0
+	definition = vehicle_definition if vehicle_definition != null else VehicleRegistry.get_definition(VehicleRegistry.DEFAULT_VEHICLE)
+	if definition == null:
+		push_error("Vehicle definition is missing from the registry.")
+		return
+	if definition.exterior_scene == null:
+		push_error("Vehicle has no exterior scene: " + String(definition.identifier))
+		return
+
+	mass = definition.mass_kg
 	center_of_mass_mode = RigidBody3D.CENTER_OF_MASS_MODE_CUSTOM
-	center_of_mass = Vector3(0.0, -0.24, 0.0)
+	center_of_mass = Vector3(0.0, definition.dimensions_m.y * 0.36, 0.0)
 	collision_layer = 1
 	collision_mask = 1
 	contact_monitor = true
 	max_contacts_reported = 8
 	linear_damp = 0.025
-	angular_damp = 1.4
+	angular_damp = 1.35
+	automatic_transmission = definition.automatic_transmission
 
-	var shape := CollisionShape3D.new()
+	var collision := CollisionShape3D.new()
+	collision.name = "ChassisCollision"
 	var box := BoxShape3D.new()
-	box.size = Vector3(1.9, 0.55, 4.6)
-	shape.shape = box
-	shape.position.y = 0.48
-	add_child(shape)
+	box.size = Vector3(definition.dimensions_m.x * 0.92, definition.dimensions_m.y * 0.48, definition.dimensions_m.z * 0.84)
+	collision.shape = box
+	collision.position.y = definition.dimensions_m.y * 0.48
+	add_child(collision)
 
-	model = load_vehicle("res://assets/vehicles/sports_uncompressed.glb")
-	model.scale = Vector3.ONE
-	model.position = Vector3(0.0, -0.04, 0.0)
+	model = definition.exterior_scene.instantiate() as Node3D
+	if model == null:
+		push_error("Vehicle exterior scene did not instantiate as Node3D: " + String(definition.identifier))
+		return
+	model.name = "VehicleModel"
 	add_child(model)
-
-	var wheel_positions := [
-		Vector3(-0.91, 0.15, -1.42),
-		Vector3(0.91, 0.15, -1.42),
-		Vector3(-0.91, 0.15, 1.42),
-		Vector3(0.91, 0.15, 1.42)
-	]
-	for i in range(4):
-		var wheel := VehicleWheel3D.new()
-		wheel.position = wheel_positions[i]
-		wheel.wheel_radius = 0.34
-		wheel.wheel_rest_length = 0.22
-		wheel.suspension_stiffness = 42.0
-		wheel.suspension_travel = 0.19
-		wheel.damping_compression = 2.8
-		wheel.damping_relaxation = 3.2
-		wheel.wheel_friction_slip = 1.35 if i < 2 else 1.5
-		wheel.use_as_traction = i >= 2
-		wheel.use_as_steering = i < 2
-		add_child(wheel)
+	if not _build_wheels():
+		return
+	_build_camera_anchors()
+	_resolve_animated_model_nodes()
 	_add_vehicle_lights()
-	_start_engine_audio()
+	_audio_controller = VehicleAudioControllerScript.new()
+	add_child(_audio_controller)
+	_audio_controller.configure(definition)
 	initialized = true
 
-func _start_engine_audio() -> void:
-	var stream := AudioStreamGenerator.new()
-	stream.mix_rate = 22050.0
-	stream.buffer_length = 0.2
-	var player := AudioStreamPlayer.new()
-	player.name = "EngineAudio"
-	player.stream = stream
-	player.volume_db = -10.0
-	add_child(player)
-	player.play()
-	_engine_playback = player.get_stream_playback() as AudioStreamGeneratorPlayback
+func _build_wheels() -> bool:
+	for corner: String in WHEEL_CORNERS:
+		var node_name: String = String(definition.model_prefix) + ".wheel." + corner
+		var wheel_visual := _find_model_node(node_name)
+		if wheel_visual == null:
+			push_error("Vehicle GLB is missing its declared wheel node: " + node_name)
+			return false
+		var is_front: bool = corner.begins_with("front.")
+		var steering_name: String = node_name + ".steer"
+		var steering_pivot := _find_model_node(steering_name) if is_front else null
+		if is_front and steering_pivot == null:
+			push_error("Vehicle GLB is missing its front steering pivot: " + steering_name)
+			return false
+		var visual_root := steering_pivot if steering_pivot != null else wheel_visual
+		var visual_transform := global_transform.affine_inverse() * visual_root.global_transform
+		var wheel_center := to_local(wheel_visual.global_position)
+		var rest_length := definition.suspension_travel_m
+		var wheel := VehicleWheel3D.new()
+		wheel.name = "Wheel_" + corner.replace(".", "_")
+		wheel.position = wheel_center + Vector3.UP * rest_length
+		wheel.wheel_radius = definition.wheel_radius_m
+		wheel.wheel_rest_length = rest_length
+		wheel.suspension_travel = rest_length
+		wheel.suspension_stiffness = definition.suspension_stiffness
+		wheel.suspension_max_force = definition.mass_kg * 6.0
+		wheel.damping_compression = definition.damping_compression
+		wheel.damping_relaxation = definition.damping_relaxation
+		wheel.wheel_friction_slip = definition.tire_friction_slip
+		wheel.wheel_roll_influence = 0.12
+		wheel.use_as_steering = is_front
+		wheel.use_as_traction = _wheel_is_driven(is_front)
+
+		visual_root.get_parent().remove_child(visual_root)
+		add_child(wheel)
+		wheel.add_child(visual_root)
+		visual_root.transform = Transform3D(
+			global_transform.basis.inverse() * visual_transform.basis,
+			Vector3(0.0, -rest_length, 0.0)
+		)
+		_vehicle_wheels.append(wheel)
+		_wheel_visual_nodes.append(wheel_visual)
+		_wheel_visual_bases.append(wheel_visual.basis)
+		_wheel_spin_angles.append(0.0)
+		_steering_visual_nodes.append(steering_pivot)
+		_steering_visual_bases.append(steering_pivot.basis if steering_pivot != null else Basis.IDENTITY)
+	return true
+
+func _wheel_is_driven(is_front: bool) -> bool:
+	match definition.drivetrain:
+		VehicleDefinition.Drivetrain.FRONT_WHEEL_DRIVE:
+			return is_front
+		VehicleDefinition.Drivetrain.REAR_WHEEL_DRIVE:
+			return not is_front
+		VehicleDefinition.Drivetrain.ALL_WHEEL_DRIVE:
+			return true
+	return false
+
+func _build_camera_anchors() -> void:
+	var anchor_root := _find_model_node(String(definition.model_prefix))
+	if anchor_root == null:
+		anchor_root = model
+	var half_length := definition.dimensions_m.z * 0.5
+	_add_camera_anchor(anchor_root, &"cockpit", definition.driver_eye_position)
+	_add_camera_anchor(anchor_root, &"chase", Vector3(0.0, definition.dimensions_m.y * 0.72, half_length + 4.6))
+	_add_camera_anchor(anchor_root, &"bonnet", Vector3(0.0, definition.dimensions_m.y * 0.78, -half_length * 0.32))
+	_add_camera_anchor(anchor_root, &"bumper", Vector3(0.0, definition.dimensions_m.y * 0.36, -half_length * 0.58))
+	_add_camera_anchor(anchor_root, &"rear", Vector3(0.0, definition.dimensions_m.y * 0.65, half_length + 0.35))
+
+func _add_camera_anchor(parent: Node3D, anchor_name: StringName, position: Vector3) -> void:
+	var marker := Marker3D.new()
+	marker.name = String(anchor_name).capitalize() + "CameraAnchor"
+	marker.position = position
+	parent.add_child(marker)
+	_camera_anchors[anchor_name] = marker
+
+func get_camera_anchor(anchor_name: StringName) -> Marker3D:
+	return _camera_anchors.get(anchor_name)
+
+func _resolve_animated_model_nodes() -> void:
+	_steering_wheel_node = _find_model_node(String(definition.model_prefix) + "." + String(definition.steering_node_suffix))
+	if _steering_wheel_node != null:
+		_steering_wheel_base = _steering_wheel_node.basis
+	_speed_needle_node = _find_model_node(String(definition.model_prefix) + "." + String(definition.speed_needle_suffix))
+	if _speed_needle_node != null:
+		_speed_needle_base = _speed_needle_node.basis
+	if _steering_wheel_node == null:
+		push_error("Vehicle interior is missing its steering wheel node: " + String(definition.identifier))
+	if _speed_needle_node == null:
+		push_error("Vehicle interior is missing its speedometer needle: " + String(definition.identifier))
+
+func _find_model_node(target_name: String) -> Node3D:
+	if model == null:
+		return null
+	return _find_model_node_recursive(model, target_name.replace(".", "_"))
+
+func _find_model_node_recursive(parent: Node, target_name: String) -> Node3D:
+	if parent.name == target_name and parent is Node3D:
+		return parent as Node3D
+	for child in parent.get_children():
+		var found := _find_model_node_recursive(child, target_name)
+		if found != null:
+			return found
+	return null
 
 func _add_vehicle_lights() -> void:
+	var front_z := -definition.dimensions_m.z * 0.43
+	var rear_z := definition.dimensions_m.z * 0.46
 	for side in [-1.0, 1.0]:
 		var headlight := SpotLight3D.new()
 		headlight.name = "Headlight"
-		headlight.position = Vector3(side * 0.63, 0.48, -2.18)
-		headlight.rotation_degrees.x = -3.0
+		headlight.position = Vector3(side * definition.dimensions_m.x * 0.34, definition.dimensions_m.y * 0.48, front_z)
 		headlight.spot_range = 68.0
 		headlight.spot_angle = 28.0
 		headlight.light_energy = 1.6
 		headlight.light_color = Color(0.87, 0.92, 1.0)
 		headlight.visible = headlights_on
 		add_child(headlight)
+		_headlights.append(headlight)
+
 		var brake_light := OmniLight3D.new()
 		brake_light.name = "BrakeLight"
-		brake_light.position = Vector3(side * 0.64, 0.54, 2.22)
+		brake_light.position = Vector3(side * definition.dimensions_m.x * 0.34, definition.dimensions_m.y * 0.55, rear_z)
 		brake_light.omni_range = 4.0
-		brake_light.light_energy = 0.0
 		brake_light.light_color = Color(1.0, 0.025, 0.008)
 		add_child(brake_light)
+		_brake_lights.append(brake_light)
+
 		var indicator := OmniLight3D.new()
-		indicator.name = "IndicatorLeft" if side < 0.0 else "IndicatorRight"
-		indicator.position = Vector3(side * 0.84, 0.48, 2.08)
+		indicator.name = "Indicator"
+		indicator.position = Vector3(side * definition.dimensions_m.x * 0.42, definition.dimensions_m.y * 0.47, rear_z * 0.94)
 		indicator.omni_range = 3.0
-		indicator.light_energy = 0.0
 		indicator.light_color = Color(1.0, 0.36, 0.04)
 		add_child(indicator)
-
-func load_vehicle(path: String) -> Node3D:
-	if not ResourceLoader.exists(path):
-		push_error("Required vehicle asset missing: " + path)
-		return Node3D.new()
-	var resource := load(path)
-	if not resource is PackedScene:
-		push_error("Vehicle asset is not an imported PackedScene: " + path)
-		return Node3D.new()
-	var instance := (resource as PackedScene).instantiate()
-	if not instance is Node3D:
-		push_error("Vehicle asset root is not Node3D: " + path)
-		return Node3D.new()
-	return instance
+		_indicators.append(indicator)
 
 func speed_mps() -> float:
 	return Vector3(linear_velocity.x, 0.0, linear_velocity.z).length()
@@ -123,90 +223,182 @@ func speed_mps() -> float:
 func speed_kmh() -> float:
 	return speed_mps() * 3.6
 
+func get_transmission_mode() -> String:
+	return "AUTO" if automatic_transmission else "MANUAL"
+
+func get_gear_display() -> String:
+	if _is_reversing:
+		return "R"
+	if definition != null and definition.electric_motor:
+		return "D"
+	return str(gear)
+
+func set_cabin_audio_mode(enabled: bool) -> void:
+	if _audio_controller != null:
+		_audio_controller.set_cabin_mode(enabled)
+
+func toggle_ignition() -> void:
+	ignition_on = not ignition_on
+	if not ignition_on:
+		engine_force = 0.0
+
+func toggle_transmission_mode() -> void:
+	if definition == null or not definition.manual_transmission_available:
+		automatic_transmission = true
+		return
+	automatic_transmission = not automatic_transmission
+	_shift_cooldown = 0.35
+
+func shift_up() -> void:
+	if automatic_transmission or definition == null or definition.electric_motor:
+		return
+	if gear < definition.forward_gear_ratios.size():
+		gear += 1
+		_shift_cooldown = 0.45
+		_shift_event = true
+
+func shift_down() -> void:
+	if automatic_transmission or definition == null or definition.electric_motor:
+		return
+	if gear > 1:
+		gear -= 1
+		_shift_cooldown = 0.45
+		_shift_event = true
+
 func _physics_process(delta: float) -> void:
 	if not initialized:
 		return
+	if Input.is_action_just_pressed("ignition"):
+		toggle_ignition()
 	if Input.is_action_just_pressed("transmission_mode"):
-		automatic_transmission = not automatic_transmission
+		toggle_transmission_mode()
 	if Input.is_action_just_pressed("shift_up"):
-		gear = mini(gear + 1, gear_ratios.size())
+		shift_up()
 	if Input.is_action_just_pressed("shift_down"):
-		gear = maxi(gear - 1, 1)
-	var throttle_input := Input.get_action_strength("accelerate") if ignition_on else 0.0
+		shift_down()
+	if Input.is_action_just_pressed("headlights"):
+		headlights_on = not headlights_on
+	var steer_input := Input.get_action_strength("steer_left") - Input.get_action_strength("steer_right")
 	var brake_input := Input.get_action_strength("brake")
 	var reverse_input := Input.get_action_strength("reverse")
 	var handbrake_input := Input.get_action_strength("handbrake")
-	var steer_input := Input.get_action_strength("steer_left") - Input.get_action_strength("steer_right")
+	_clutch_input = Input.get_action_strength("clutch") if not automatic_transmission else 0.0
+	var throttle_input := Input.get_action_strength("accelerate") if ignition_on else 0.0
 	if reverse_input > 0.0:
 		throttle_input = 0.0
 	_throttle = move_toward(_throttle, throttle_input, delta * 2.4)
 	var speed_ratio := clampf(speed_mps() / 55.0, 0.0, 1.0)
-	var max_steer := lerpf(0.48, 0.14, speed_ratio)
-	_steering = move_toward(_steering, steer_input * max_steer, delta * 2.0)
-
-	for child in get_children():
-		if child is VehicleWheel3D:
-			var wheel := child as VehicleWheel3D
-			if wheel.use_as_steering:
-				wheel.steering = _steering
+	var maximum_steer := lerpf(definition.maximum_steer_angle, definition.steering_at_speed, speed_ratio)
+	_steering = move_toward(_steering, steer_input * maximum_steer, delta * definition.steering_response)
+	steering = _steering
 
 	var forward_speed := linear_velocity.dot(-global_transform.basis.z)
-	if brake_input > 0.0:
+	_is_reversing = reverse_input > 0.0 and forward_speed <= 0.8
+	var braking := brake_input
+	if reverse_input > 0.0 and forward_speed > 0.8:
+		braking = maxf(braking, reverse_input)
+	var handbrake := handbrake_input
+	for wheel in _vehicle_wheels:
+		var rear_handbrake := handbrake * definition.handbrake_force if not wheel.use_as_steering else 0.0
+		wheel.brake = braking * definition.service_brake_force + rear_handbrake
+
+	_shift_cooldown = maxf(_shift_cooldown - delta, 0.0)
+	_update_transmission(delta, throttle_input)
+	brake = 0.0
+	if braking > 0.01 or not ignition_on:
 		engine_force = 0.0
-		self.brake = brake_input * 45.0
-	elif reverse_input > 0.0 and forward_speed > 1.0:
-		engine_force = 0.0
-		self.brake = reverse_input * 45.0
 	elif reverse_input > 0.0:
-		engine_force = -reverse_input * 2600.0
-		self.brake = 0.0
+		engine_force = _calculate_engine_force(reverse_input, true)
 	else:
-		engine_force = _throttle * 5600.0 * _current_gear_force_factor()
-		self.brake = 0.0
-	for child in get_children():
-		if child is VehicleWheel3D and not child.use_as_steering:
-			child.brake = handbrake_input * 32.0
-	_update_transmission(delta)
-	_update_vehicle_lights(delta, brake_input)
-	if Input.is_action_just_pressed("ignition"):
-		ignition_on = not ignition_on
-	if Input.is_action_just_pressed("headlights"):
-		headlights_on = not headlights_on
+		engine_force = _calculate_engine_force(_throttle * (1.0 - _clutch_input), false)
+	_apply_road_loads()
+	_update_vehicle_lights(delta, braking)
 
-func _current_gear_force_factor() -> float:
-	var index := clampi(gear - 1, 0, gear_ratios.size() - 1)
-	return lerpf(1.0, 0.72, float(index) / float(gear_ratios.size() - 1))
+func _calculate_engine_force(throttle: float, reversing: bool) -> float:
+	if definition == null or not ignition_on or throttle <= 0.0:
+		return 0.0
+	var ratio := definition.reverse_gear_ratio if reversing else definition.forward_gear_ratios[clampi(gear - 1, 0, definition.forward_gear_ratios.size() - 1)]
+	var rpm_fraction := clampf(cruise_rpm / definition.engine_redline_rpm, 0.0, 1.0)
+	var torque_multiplier := definition.torque_curve.sample_baked(rpm_fraction) if definition.torque_curve != null else 1.0
+	var driven_wheel_count := 0
+	for wheel in _vehicle_wheels:
+		if wheel.use_as_traction:
+			driven_wheel_count += 1
+	var output_force := definition.peak_torque_nm * torque_multiplier * ratio * definition.final_drive_ratio * definition.drivetrain_efficiency / definition.wheel_radius_m
+	output_force /= float(maxi(driven_wheel_count, 1))
+	return -output_force * throttle if reversing else output_force * throttle
 
-func _update_transmission(delta: float) -> void:
-	var wheel_rpm := speed_mps() / (2.0 * PI * 0.34) * 60.0
-	var ratio_index := clampi(gear - 1, 0, gear_ratios.size() - 1)
-	var target_rpm := clampf(wheel_rpm * gear_ratios[ratio_index] * 3.15, 850.0, max_rpm)
-	if _throttle < 0.05 and speed_mps() < 1.0:
-		target_rpm = 850.0
-	cruise_rpm = move_toward(cruise_rpm, target_rpm, delta * 3200.0)
-	if automatic_transmission and _throttle > 0.2 and cruise_rpm > 6500.0 and gear < gear_ratios.size():
+func _update_transmission(delta: float, throttle_input: float) -> void:
+	if definition == null or definition.electric_motor:
+		var motor_ratio := definition.forward_gear_ratios[0] if definition != null else 1.0
+		var motor_rpm := speed_mps() / (2.0 * PI * definition.wheel_radius_m) * 60.0 * motor_ratio * definition.final_drive_ratio
+		cruise_rpm = move_toward(cruise_rpm, clampf(motor_rpm, 0.0, definition.engine_redline_rpm), delta * 4800.0)
+		gear = 1
+		return
+	var ratio_index := clampi(gear - 1, 0, definition.forward_gear_ratios.size() - 1)
+	var wheel_rpm := speed_mps() / (2.0 * PI * definition.wheel_radius_m) * 60.0
+	var coupled_rpm := wheel_rpm * definition.forward_gear_ratios[ratio_index] * definition.final_drive_ratio
+	var idle_target := definition.engine_idle_rpm + throttle_input * 950.0
+	var target_rpm := maxf(idle_target, coupled_rpm)
+	cruise_rpm = move_toward(cruise_rpm, clampf(target_rpm, definition.engine_idle_rpm, definition.engine_redline_rpm), delta * 4200.0)
+	if not automatic_transmission or _shift_cooldown > 0.0:
+		return
+	var upshift_rpm := definition.engine_redline_rpm * (0.83 if throttle_input > 0.65 else 0.72)
+	var downshift_rpm := definition.engine_redline_rpm * 0.31
+	if throttle_input > 0.18 and cruise_rpm > upshift_rpm and gear < definition.forward_gear_ratios.size():
 		gear += 1
-	elif automatic_transmission and gear > 1 and cruise_rpm < 2300.0:
+		_shift_cooldown = 0.55
+		_shift_event = true
+	elif gear > 1 and cruise_rpm < downshift_rpm:
 		gear -= 1
+		_shift_cooldown = 0.45
+		_shift_event = true
+
+func _apply_road_loads() -> void:
+	var horizontal_velocity := Vector3(linear_velocity.x, 0.0, linear_velocity.z)
+	var speed := horizontal_velocity.length()
+	if speed < 0.25:
+		return
+	var air_density := 1.225
+	var aerodynamic_force := 0.5 * air_density * definition.drag_coefficient * definition.frontal_area_m2 * speed * speed
+	var rolling_force := definition.rolling_resistance * mass * 9.81
+	apply_central_force(-horizontal_velocity.normalized() * (aerodynamic_force + rolling_force))
 
 func _process(_delta: float) -> void:
-	if _engine_playback == null:
+	if not initialized:
 		return
-	var frames_available := _engine_playback.get_frames_available()
-	if frames_available <= 0:
-		return
-	var sample_rate := 22050.0
-	var base_frequency := maxf(cruise_rpm / 30.0, 1.0)
-	var amplitude := (0.035 + _throttle * 0.11) if ignition_on else 0.0
-	var samples := PackedVector2Array()
-	samples.resize(frames_available)
-	for frame in range(frames_available):
-		var fundamental := sin(_engine_phase)
-		var overtone := sin(_engine_phase * 2.0) * 0.32 + sin(_engine_phase * 3.0) * 0.14
-		var value := (fundamental + overtone) * amplitude
-		samples[frame] = Vector2(value, value)
-		_engine_phase = fmod(_engine_phase + TAU * base_frequency / sample_rate, TAU)
-	_engine_playback.push_buffer(samples)
+	_update_visual_animation(_delta)
+	_audio_controller.set_vehicle_state(
+		cruise_rpm,
+		_throttle,
+		speed_mps(),
+		gear,
+		ignition_on,
+		_indicator_side != 0,
+		_is_reversing,
+		Input.is_action_pressed("horn"),
+		_shift_event
+	)
+	_shift_event = false
+
+func _update_visual_animation(delta: float) -> void:
+	var spin_axis := Vector3.RIGHT
+	var forward_speed := linear_velocity.dot(-global_transform.basis.z)
+	for index in range(_vehicle_wheels.size()):
+		var wheel_visual := _wheel_visual_nodes[index]
+		_wheel_spin_angles[index] = fposmod(_wheel_spin_angles[index] + forward_speed / definition.wheel_radius_m * delta, TAU)
+		wheel_visual.basis = _wheel_visual_bases[index] * Basis(spin_axis, _wheel_spin_angles[index])
+		var steering_pivot := _steering_visual_nodes[index] as Node3D
+		if steering_pivot != null:
+			steering_pivot.basis = _steering_visual_bases[index] * Basis(Vector3.UP, _vehicle_wheels[index].steering)
+	if _steering_wheel_node != null:
+		var lock_angle := definition.steering_turns_lock_to_lock * TAU * 0.5
+		var steering_fraction := _steering / maxf(definition.maximum_steer_angle, 0.001)
+		_steering_wheel_node.basis = _steering_wheel_base * Basis(definition.steering_axis.normalized(), steering_fraction * lock_angle)
+	if _speed_needle_node != null:
+		var needle_fraction := clampf(speed_kmh() / definition.speedometer_max_kmh, 0.0, 1.0)
+		var sweep := deg_to_rad(-270.0) * needle_fraction
+		_speed_needle_node.basis = _speed_needle_base * Basis(definition.needle_axis.normalized(), sweep)
 
 func _update_vehicle_lights(delta: float, brake_input: float) -> void:
 	_indicator_time += delta
@@ -215,15 +407,37 @@ func _update_vehicle_lights(delta: float, brake_input: float) -> void:
 	if Input.is_action_just_pressed("indicator_right"):
 		_indicator_side = 1 if _indicator_side != 1 else 0
 	var indicator_on := fmod(_indicator_time, 0.9) < 0.45
-	for child in get_children():
-		if child is SpotLight3D and child.name == "Headlight":
-			child.visible = headlights_on
-		elif child is OmniLight3D and child.name == "BrakeLight":
-			child.light_energy = 1.0 if brake_input > 0.02 else 0.0
-		elif child is OmniLight3D and child.name == "IndicatorLeft":
-			child.light_energy = 0.8 if _indicator_side == -1 and indicator_on else 0.0
-		elif child is OmniLight3D and child.name == "IndicatorRight":
-			child.light_energy = 0.8 if _indicator_side == 1 and indicator_on else 0.0
+	for headlight in _headlights:
+		headlight.visible = headlights_on
+	for brake_light in _brake_lights:
+		brake_light.light_energy = 1.0 if brake_input > 0.02 else 0.0
+	for index in range(_indicators.size()):
+		var side := -1 if index == 0 else 1
+		_indicators[index].light_energy = 0.8 if _indicator_side == side and indicator_on else 0.0
+
+func set_paint_color(color: Color) -> void:
+	if model == null or definition == null:
+		push_error("Cannot apply vehicle paint before the vehicle model is initialized.")
+		return
+	if not _apply_paint_color_recursive(model, color):
+		push_error("Vehicle has no matching customizable paint material: " + String(definition.identifier))
+
+func _apply_paint_color_recursive(parent: Node, color: Color) -> bool:
+	var applied := false
+	if parent is MeshInstance3D:
+		var mesh_instance := parent as MeshInstance3D
+		if mesh_instance.mesh != null:
+			for surface in range(mesh_instance.mesh.get_surface_count()):
+				var material := mesh_instance.get_active_material(surface) as StandardMaterial3D
+				if material == null or not definition.customizable_material_slots.has(material.resource_name):
+					continue
+				var paint := material.duplicate() as StandardMaterial3D
+				paint.albedo_color = color
+				mesh_instance.set_surface_override_material(surface, paint)
+				applied = true
+	for child in parent.get_children():
+		applied = _apply_paint_color_recursive(child, color) or applied
+	return applied
 
 func reset_to_route() -> void:
 	if route_world == null:
@@ -231,15 +445,17 @@ func reset_to_route() -> void:
 		global_rotation = Vector3.ZERO
 	else:
 		var start: Vector3 = route_world.get_start_position()
-		var forward: Vector3 = route_world.get_forward_at(2000.0)
-		global_position = start + Vector3.UP * 0.42
+		var route_length: float = route_world.route.get_baked_length()
+		var forward: Vector3 = route_world.get_forward_at(route_length * 0.5)
+		global_position = start + Vector3.UP * 0.025
 		global_basis = Basis.looking_at(forward, Vector3.UP)
 	linear_velocity = Vector3.ZERO
 	angular_velocity = Vector3.ZERO
 	sleeping = false
 	engine_force = 0.0
-	self.brake = 0.0
+	brake = 0.0
 	_throttle = 0.0
 	_steering = 0.0
+	_is_reversing = false
 	gear = 1
-	cruise_rpm = 850.0
+	cruise_rpm = definition.engine_idle_rpm if definition != null else 850.0

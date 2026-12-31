@@ -1,4 +1,5 @@
 extends Node3D
+class_name WorldBuilder
 
 const ROUTE_LENGTH := 4000.0
 const ROUTE_STEP := 80.0

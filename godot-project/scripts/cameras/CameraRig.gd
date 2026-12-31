@@ -1,44 +1,71 @@
 extends Node3D
 
-var vehicle: VehicleBody3D
+const CAMERA_MODES := [&"chase", &"cockpit", &"bonnet", &"bumper", &"rear"]
+
+var vehicle: VehicleController
 var chase: Camera3D
-var cockpit: Camera3D
+var _cameras: Dictionary = {}
 var mode := "chase"
 
-func bind(target: VehicleBody3D) -> void:
+func bind(target: VehicleController) -> void:
 	vehicle = target
 	chase = Camera3D.new()
+	chase.name = "ChaseCamera"
 	chase.current = true
 	chase.fov = 65.0
 	add_child(chase)
-	var initial_forward := -vehicle.global_transform.basis.z
-	initial_forward.y = 0.0
-	initial_forward = initial_forward.normalized()
-	chase.global_position = vehicle.global_position - initial_forward * 7.5 + Vector3.UP * 3.2
-	chase.look_at(vehicle.global_position + Vector3(0.0, 0.7, 0.0), Vector3.UP)
+	var chase_anchor := vehicle.get_camera_anchor(&"chase")
+	if chase_anchor != null:
+		chase.global_position = chase_anchor.global_position
+		chase.look_at(vehicle.global_position + Vector3.UP * vehicle.definition.dimensions_m.y * 0.55, Vector3.UP)
+	_cameras[&"chase"] = chase
+	_add_attached_camera(&"cockpit", &"cockpit", "CockpitCamera", 68.0)
+	_add_attached_camera(&"bonnet", &"bonnet", "BonnetCamera", 70.0)
+	_add_attached_camera(&"bumper", &"bumper", "BumperCamera", 72.0)
+	var rear := _add_attached_camera(&"rear", &"rear", "RearCamera", 70.0)
+	if rear != null:
+		rear.rotation.y = PI
+	set_mode("chase")
 
-	cockpit = Camera3D.new()
-	cockpit.position = Vector3(-0.35, 1.05, -0.25)
-	cockpit.fov = 68.0
-	vehicle.add_child(cockpit)
+func _add_attached_camera(anchor_name: StringName, mode_name: StringName, camera_name: String, camera_fov: float) -> Camera3D:
+	var anchor := vehicle.get_camera_anchor(anchor_name)
+	if anchor == null:
+		push_error("Vehicle is missing its camera anchor: " + String(anchor_name))
+		return null
+	var camera := Camera3D.new()
+	camera.name = camera_name
+	camera.fov = camera_fov
+	anchor.add_child(camera)
+	_cameras[mode_name] = camera
+	return camera
 
 func set_mode(next_mode: String) -> void:
+	if not CAMERA_MODES.has(StringName(next_mode)):
+		push_error("Unsupported vehicle camera mode: " + next_mode)
+		return
 	mode = next_mode
-	chase.current = mode == "chase"
-	cockpit.current = mode == "cockpit"
+	for camera_mode in _cameras:
+		(_cameras[camera_mode] as Camera3D).current = String(camera_mode) == mode
+	vehicle.set_cabin_audio_mode(mode == "cockpit")
 
 func _input(event: InputEvent) -> void:
 	if event.is_action_pressed("camera_next"):
-		set_mode("cockpit" if mode == "chase" else "chase")
+		var next_index := (CAMERA_MODES.find(StringName(mode)) + 1) % CAMERA_MODES.size()
+		set_mode(String(CAMERA_MODES[next_index]))
 
 func _process(delta: float) -> void:
 	if vehicle == null or mode != "chase":
 		return
-	var forward := -vehicle.global_transform.basis.z
-	forward.y = 0.0
-	forward = forward.normalized()
-	var desired := vehicle.global_position - forward * 7.5
-	desired.y = vehicle.global_position.y + 3.2
+	var chase_anchor := vehicle.get_camera_anchor(&"chase")
+	if chase_anchor == null:
+		return
+	var desired := chase_anchor.global_position
+	var look_target := vehicle.global_position + Vector3.UP * vehicle.definition.dimensions_m.y * 0.55
+	var query := PhysicsRayQueryParameters3D.create(look_target, desired)
+	query.exclude = [vehicle.get_rid()]
+	var obstruction := vehicle.get_world_3d().direct_space_state.intersect_ray(query)
+	if not obstruction.is_empty():
+		desired = obstruction.position + obstruction.normal * 0.25
 	chase.global_position = chase.global_position.lerp(desired, 1.0 - exp(-5.0 * delta))
-	chase.look_at(vehicle.global_position + Vector3(0, 0.7, 0), Vector3.UP)
+	chase.look_at(look_target, Vector3.UP)
 

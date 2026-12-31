@@ -1,0 +1,51 @@
+[gd_resource type="Resource" script_class="VehicleDefinition" load_steps=4 format=3]
+
+[ext_resource type="Script" path="res://scripts/vehicles/VehicleDefinition.gd" id="1_script"]
+[ext_resource type="PackedScene" path="res://assets/vehicles/suv90_cc0.glb" id="2_exterior"]
+
+[sub_resource type="Curve" id="Curve_torque"]
+min_value = 0.5
+max_value = 1.0
+_data = [Vector2(0, 0.64), 0.0, 0.0, 0, 0, Vector2(0.28, 0.9), 0.0, 0.0, 0, 0, Vector2(0.55, 1), 0.0, 0.0, 0, 0, Vector2(0.78, 0.9), 0.0, 0.0, 0, 0, Vector2(1, 0.68), 0.0, 0.0, 0, 0]
+point_count = 5
+
+[resource]
+script = ExtResource("1_script")
+identifier = &"suv90"
+display_name = "90s Trail SUV"
+exterior_scene = ExtResource("2_exterior")
+model_prefix = &"suv"
+dimensions_m = Vector3(2.08, 1.76, 4.47)
+mass_kg = 1940.0
+wheelbase_m = 2.793
+track_width_m = 1.5548
+wheel_radius_m = 0.369754
+drivetrain = 2
+suspension_stiffness = 30.0
+suspension_travel_m = 0.24
+damping_compression = 0.34
+damping_relaxation = 0.5
+tire_friction_slip = 1.32
+service_brake_force = 43.0
+handbrake_force = 48.0
+rolling_resistance = 0.017
+drag_coefficient = 0.43
+frontal_area_m2 = 2.75
+engine_idle_rpm = 780.0
+engine_redline_rpm = 6200.0
+peak_torque_nm = 340.0
+forward_gear_ratios = PackedFloat32Array(3.8, 2.2, 1.5, 1.0)
+reverse_gear_ratio = 3.2
+final_drive_ratio = 3.73
+drivetrain_efficiency = 0.86
+torque_curve = SubResource("Curve_torque")
+driver_eye_position = Vector3(-0.38, 1.5052, 0.31076)
+steering_node_suffix = &"steering"
+steering_axis = Vector3(0, 1, 0)
+steering_turns_lock_to_lock = 3.5
+speed_needle_suffix = &"needle.speed"
+needle_axis = Vector3(0, 1, 0)
+speedometer_max_kmh = 200.0
+interior_node_suffix = &"interior"
+engine_cylinders = 6
+customizable_material_slots = PackedStringArray("suv.paint")

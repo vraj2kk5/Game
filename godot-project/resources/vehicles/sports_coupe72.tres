@@ -1,0 +1,51 @@
+[gd_resource type="Resource" script_class="VehicleDefinition" load_steps=4 format=3]
+
+[ext_resource type="Script" path="res://scripts/vehicles/VehicleDefinition.gd" id="1_script"]
+[ext_resource type="PackedScene" path="res://assets/vehicles/coupe72_sports.glb" id="2_exterior"]
+
+[sub_resource type="Curve" id="Curve_torque"]
+min_value = 0.5
+max_value = 1.0
+_data = [Vector2(0, 0.62), 0.0, 0.0, 0, 0, Vector2(0.25, 0.82), 0.0, 0.0, 0, 0, Vector2(0.52, 1), 0.0, 0.0, 0, 0, Vector2(0.78, 0.91), 0.0, 0.0, 0, 0, Vector2(1, 0.72), 0.0, 0.0, 0, 0]
+point_count = 5
+
+[resource]
+script = ExtResource("1_script")
+identifier = &"sports_coupe72"
+display_name = "Classic Sports Coupe"
+exterior_scene = ExtResource("2_exterior")
+model_prefix = &"coupe"
+dimensions_m = Vector3(1.95, 1.38, 4.11)
+mass_kg = 1320.0
+wheelbase_m = 2.4975
+track_width_m = 1.4389
+wheel_radius_m = 0.341375
+drivetrain = 1
+suspension_stiffness = 34.0
+suspension_travel_m = 0.19
+damping_compression = 0.36
+damping_relaxation = 0.52
+tire_friction_slip = 1.42
+service_brake_force = 36.0
+handbrake_force = 46.0
+rolling_resistance = 0.015
+drag_coefficient = 0.36
+frontal_area_m2 = 1.92
+engine_idle_rpm = 850.0
+engine_redline_rpm = 7000.0
+peak_torque_nm = 320.0
+forward_gear_ratios = PackedFloat32Array(3.42, 2.14, 1.45, 1.0, 0.82)
+reverse_gear_ratio = 3.1
+final_drive_ratio = 3.73
+drivetrain_efficiency = 0.88
+torque_curve = SubResource("Curve_torque")
+driver_eye_position = Vector3(-0.38, 1.17559, 0.49831)
+steering_node_suffix = &"steering"
+steering_axis = Vector3(0, 1, 0)
+steering_turns_lock_to_lock = 3.5
+speed_needle_suffix = &"needle.speed"
+needle_axis = Vector3(0, 1, 0)
+speedometer_max_kmh = 200.0
+interior_node_suffix = &"interior"
+engine_cylinders = 6
+customizable_material_slots = PackedStringArray("coupe.paint")
