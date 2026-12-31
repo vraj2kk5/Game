@@ -27,6 +27,9 @@ signal weather_selected(weather: int)
 signal traffic_density_selected(density: float)
 signal graphics_changed(settings: Dictionary)
 signal game_mode_selected(mode_name: String)
+signal custom_session_started(cfg: Dictionary)
+signal photo_mode_requested
+signal simulation_options_changed(opts: Dictionary)
 signal ownership_toggled(enabled: bool)
 signal sandbox_toggled(enabled: bool)
 signal keybind_changed(action_name: String, keycode: int)
@@ -154,6 +157,18 @@ var _settings_state: Dictionary = {
 	"fov": 68.0,
 	"traffic_density": 0.70,
 	"volume_pct": 85.0,
+}
+var _sim_opts: Dictionary = {
+	"units_imperial": false,
+	"damage_enabled": true,
+	"dynamic_time": false,
+	"dynamic_weather": false,
+	"input_sensitivity": 1.0,
+	"steer_deadzone": 0.14,
+	"mouse_steer": false,
+	"abs": true,
+	"tcs": true,
+	"esc": true,
 }
 
 func setup(definitions: Array[VehicleDefinition], active_index: int) -> void:
@@ -505,15 +520,21 @@ func _build_home_tab(parent: Control) -> void:
 	box.add_child(map_nav)
 
 	var gm_lbl := Label.new()
-	gm_lbl.text = "Driving Activities:"
+	gm_lbl.text = "Game Modes & Missions (Unlimited Free Roam Always Open):"
 	gm_lbl.add_theme_font_size_override("font_size", 12)
 	box.add_child(gm_lbl)
 	var gm_grid := GridContainer.new()
 	gm_grid.columns = 2
 	gm_grid.add_theme_constant_override("h_separation", 6)
-	gm_grid.add_theme_constant_override("v_separation", 6)
+	gm_grid.add_theme_constant_override("v_separation", 5)
 	box.add_child(gm_grid)
-	for gm in ["Free Roam", "Time Trial", "Highway Cruise", "Parking Challenge"]:
+	for gm in [
+		"Unlimited Free Roam", "Highway Driving",
+		"City Driving", "Time Trial",
+		"Parking Challenge", "Precision Driving",
+		"Fuel Economy Challenge", "Delivery Mission",
+		"Taxi Mission", "Long-Distance Road Trip",
+	]:
 		var gb := Button.new()
 		gb.text = gm
 		gb.size_flags_horizontal = Control.SIZE_EXPAND_FILL
@@ -524,19 +545,55 @@ func _build_home_tab(parent: Control) -> void:
 		)
 		gm_grid.add_child(gb)
 
-	var env_row := HBoxContainer.new()
-	env_row.add_theme_constant_override("separation", 8)
-	box.add_child(env_row)
+	var cust_row := HBoxContainer.new()
+	cust_row.add_theme_constant_override("separation", 6)
+	box.add_child(cust_row)
+	var dist_opt := OptionButton.new()
+	for dname in ["Highway", "City", "Village", "Countryside"]:
+		dist_opt.add_item(dname)
+	dist_opt.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	cust_row.add_child(dist_opt)
+	var km_spin := SpinBox.new()
+	km_spin.min_value = 0.0
+	km_spin.max_value = 15.0
+	km_spin.step = 0.5
+	km_spin.value = 2.5
+	km_spin.suffix = " km"
+	cust_row.add_child(km_spin)
+	var cust_btn := Button.new()
+	cust_btn.text = "Custom Session"
+	cust_btn.pressed.connect(func() -> void:
+		var district_lbl := dist_opt.get_item_text(maxi(dist_opt.selected, 0))
+		set_menu_open(false)
+		custom_session_started.emit({
+			"district": district_lbl,
+			"target_km": km_spin.value,
+			"damage_enabled": bool(_sim_opts["damage_enabled"]),
+		})
+	)
+	cust_row.add_child(cust_btn)
+
+	var util_row := HBoxContainer.new()
+	util_row.add_theme_constant_override("separation", 6)
+	box.add_child(util_row)
+	var photo_btn := Button.new()
+	photo_btn.text = "Photo Mode (F4)"
+	photo_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	photo_btn.pressed.connect(func() -> void:
+		set_menu_open(false)
+		photo_mode_requested.emit()
+	)
+	util_row.add_child(photo_btn)
 	var tod_btn := Button.new()
-	tod_btn.text = "Toggle Day / Night"
+	tod_btn.text = "Day / Night"
 	tod_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	tod_btn.pressed.connect(func() -> void: time_toggled.emit())
-	env_row.add_child(tod_btn)
+	util_row.add_child(tod_btn)
 	var w_btn := Button.new()
-	w_btn.text = "Toggle Dry / Rain"
+	w_btn.text = "Dry / Rain"
 	w_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	w_btn.pressed.connect(func() -> void: weather_toggled.emit())
-	env_row.add_child(w_btn)
+	util_row.add_child(w_btn)
 
 	var exit_btn := Button.new()
 	exit_btn.text = "Exit Game"
@@ -931,10 +988,85 @@ func _build_settings_tab(parent: Control) -> void:
 	box.add_child(_sandbox_cb)
 
 	_ownership_cb = CheckButton.new()
-	_ownership_cb.text = "Realistic Fuel, Wear & Damage"
+	_ownership_cb.text = "Realistic Fuel, Wear & Maintenance"
 	_ownership_cb.button_pressed = true
 	_ownership_cb.toggled.connect(func(on: bool) -> void: ownership_toggled.emit(on))
 	box.add_child(_ownership_cb)
+
+	var dmg_cb := CheckButton.new()
+	dmg_cb.text = "Mechanical Collision Damage"
+	dmg_cb.button_pressed = true
+	dmg_cb.toggled.connect(func(on: bool) -> void:
+		_sim_opts["damage_enabled"] = on
+		simulation_options_changed.emit(_sim_opts.duplicate())
+	)
+	box.add_child(dmg_cb)
+
+	var dyn_t_cb := CheckButton.new()
+	dyn_t_cb.text = "Continuous 24h Day/Night Cycle"
+	dyn_t_cb.button_pressed = false
+	dyn_t_cb.toggled.connect(func(on: bool) -> void:
+		_sim_opts["dynamic_time"] = on
+		simulation_options_changed.emit(_sim_opts.duplicate())
+	)
+	box.add_child(dyn_t_cb)
+
+	var dyn_w_cb := CheckButton.new()
+	dyn_w_cb.text = "Dynamic Weather Transitions"
+	dyn_w_cb.button_pressed = false
+	dyn_w_cb.toggled.connect(func(on: bool) -> void:
+		_sim_opts["dynamic_weather"] = on
+		simulation_options_changed.emit(_sim_opts.duplicate())
+	)
+	box.add_child(dyn_w_cb)
+
+	var unit_btn := Button.new()
+	unit_btn.text = "Units: Metric (km/h, km)"
+	unit_btn.pressed.connect(func() -> void:
+		_sim_opts["units_imperial"] = not bool(_sim_opts["units_imperial"])
+		unit_btn.text = "Units: Imperial (mph, mi)" if bool(_sim_opts["units_imperial"]) else "Units: Metric (km/h, km)"
+		simulation_options_changed.emit(_sim_opts.duplicate())
+	)
+	box.add_child(unit_btn)
+
+	var sens_lbl := Label.new()
+	sens_lbl.text = "Input / Steering Sensitivity: 1.00x"
+	box.add_child(sens_lbl)
+	var sens_s := HSlider.new()
+	sens_s.min_value = 0.50
+	sens_s.max_value = 1.80
+	sens_s.step = 0.05
+	sens_s.value = 1.0
+	sens_s.value_changed.connect(func(v: float) -> void:
+		sens_lbl.text = "Input / Steering Sensitivity: %.2fx" % v
+		_sim_opts["input_sensitivity"] = v
+		simulation_options_changed.emit(_sim_opts.duplicate())
+	)
+	box.add_child(sens_s)
+
+	var msteer_cb := CheckButton.new()
+	msteer_cb.text = "Mouse Analog Steering"
+	msteer_cb.button_pressed = false
+	msteer_cb.toggled.connect(func(on: bool) -> void:
+		_sim_opts["mouse_steer"] = on
+		simulation_options_changed.emit(_sim_opts.duplicate())
+	)
+	box.add_child(msteer_cb)
+
+	var assist_row := HBoxContainer.new()
+	assist_row.add_theme_constant_override("separation", 4)
+	box.add_child(assist_row)
+	for ak in [["abs", "ABS"], ["tcs", "TCS"], ["esc", "ESC"]]:
+		var ab := CheckButton.new()
+		ab.text = ak[1]
+		ab.button_pressed = true
+		ab.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		var key_a: String = ak[0]
+		ab.toggled.connect(func(on: bool) -> void:
+			_sim_opts[key_a] = on
+			simulation_options_changed.emit(_sim_opts.duplicate())
+		)
+		assist_row.add_child(ab)
 
 	_profile_btn = Button.new()
 	_profile_btn.text = "Driving Physics Profile: SIMULATION"
@@ -1030,7 +1162,7 @@ func _build_settings_tab(parent: Control) -> void:
 
 	var wrow := HBoxContainer.new()
 	box.add_child(wrow)
-	for wcfg in [["Clear", 0], ["Cloudy", 1], ["Rain", 2], ["Storm", 3], ["Fog", 5]]:
+	for wcfg in [["Clear", 0], ["Cloudy", 1], ["Lt Rain", 2], ["Rain", 3], ["Storm", 4], ["Fog", 5]]:
 		var wb := Button.new()
 		wb.text = wcfg[0]
 		wb.size_flags_horizontal = Control.SIZE_EXPAND_FILL

@@ -548,6 +548,42 @@ func validate_phase1_lifecycle() -> void:
 	app.hud.set_game_mode("Free Roam")
 	print("PHASE8_GAMEPLAY_PASS: Dijkstra road pathfinding (%d nodes), POIs, refueling & modes verified" % app.hud.nav_map._active_path_world.size())
 
+	# Advanced Open-World Simulation, All 11 Modes, 24h/Weather, 7 Cameras & Photo Mode Verification
+	check(app.game_modes != null, "GameModeManager missing.")
+	for gm in app.game_modes.MODES:
+		if gm == "Custom Session":
+			app.game_modes.start_mode(gm, {"district": "City", "target_km": 1.5, "damage_enabled": false})
+		else:
+			app.game_modes.start_mode(gm)
+		check(app.game_modes.active_mode == gm, "Failed to enter game mode: " + gm)
+	app.game_modes.start_mode("Unlimited Free Roam")
+	check(not app.game_modes.mission_active, "Unlimited Free Roam should not enforce a mandatory mission.")
+	app.world.set_time_hours(22.5)
+	check(app.world.is_night(), "24h cycle at 22.5h did not activate night lighting.")
+	app.world.set_time_hours(10.0)
+	check(not app.world.is_night(), "24h cycle at 10.0h did not restore daytime.")
+	var storm_w: float = float(app.world.set_weather(WorldBuilder.WeatherType.THUNDERSTORM))
+	check(is_equal_approx(storm_w, 1.0), "Thunderstorm weather did not set full wet road.")
+	app.world.set_weather(WorldBuilder.WeatherType.CLEAR)
+	app.vehicle.toggle_cruise_control()
+	check(app.vehicle.cruise_control_active, "Cruise control toggle failed.")
+	app.vehicle.toggle_speed_limiter()
+	check(app.vehicle.speed_limiter_active, "Speed limiter toggle failed.")
+	app.vehicle.toggle_hazard_lights()
+	check(app.vehicle.hazard_lights_on, "Hazard lights toggle failed.")
+	for cm in app.camera_rig.CAMERA_MODES:
+		app.camera_rig.set_mode(String(cm))
+		check(app.camera_rig.mode == String(cm), "Failed switching camera mode: " + String(cm))
+	app._toggle_photo_mode(true)
+	check(app.camera_rig.photo_mode_active and paused, "Photo mode did not activate and pause sim.")
+	app.hud.photo_fov_changed.emit(42.0)
+	check(is_equal_approx(app.camera_rig._free_fov, 42.0), "Photo mode FOV adjustment failed.")
+	app._toggle_photo_mode(false)
+	check(not app.camera_rig.photo_mode_active and not paused, "Exiting photo mode failed.")
+	app.main_menu.simulation_options_changed.emit({"units_imperial": true, "damage_enabled": false})
+	check(app.hud.units_imperial and not app.vehicle.damage_enabled, "Simulation options did not propagate to HUD/Vehicle.")
+	print("ADVANCED_SIM_MODES_PHOTO_PASS: 11 modes, 24h cycle, thunderstorm, cruise/limiter/hazard, 7 cameras & photo mode verified")
+
 	# Vehicle sim stability & surface/pedal/audio check
 	app.vehicle.toggle_doors()
 	check(app.vehicle.doors_open, "Vehicle openable doors/hood/trunk toggle failed.")

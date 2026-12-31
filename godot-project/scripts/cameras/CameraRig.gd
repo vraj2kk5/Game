@@ -1,22 +1,68 @@
 extends Node3D
 
-const CAMERA_MODES := [&"chase", &"cockpit", &"bonnet", &"bumper", &"rear"]
+const CAMERA_MODES := [&"chase", &"cockpit", &"bonnet", &"bumper", &"rear", &"cinematic", &"free"]
 
 var vehicle: VehicleController
 var chase: Camera3D
+var _free_cam: Camera3D
 var _cameras: Dictionary = {}
 var _attached_cameras: Array[Camera3D] = []
 var mode := "chase"
+var photo_mode_active := false
+var _pre_photo_mode := "chase"
 var _cockpit_yaw := 0.0
 var _cockpit_pitch := 0.0
 var _seat_offset := Vector3.ZERO
 var _mouse_look_held := false
 var _chase_fov := 65.0
+var _cine_angle := 0.45
+var _free_yaw := 0.0
+var _free_pitch := -0.18
+var _free_fov := 62.0
+
+func _ready() -> void:
+	process_mode = Node.PROCESS_MODE_ALWAYS
 
 func set_chase_fov(fov_deg: float) -> void:
 	_chase_fov = clampf(fov_deg, 55.0, 95.0)
 	if chase != null and is_instance_valid(chase):
 		chase.fov = _chase_fov
+
+func set_free_fov(fov_deg: float) -> void:
+	_free_fov = clampf(fov_deg, 24.0, 95.0)
+	if _free_cam != null and is_instance_valid(_free_cam):
+		_free_cam.fov = _free_fov
+
+func enter_photo_mode() -> void:
+	if photo_mode_active:
+		return
+	photo_mode_active = true
+	_pre_photo_mode = mode
+	if _free_cam != null and is_instance_valid(_free_cam) and vehicle != null:
+		var anchor := vehicle.get_camera_anchor(&"chase")
+		_free_cam.global_position = anchor.global_position if anchor != null else (vehicle.global_position + Vector3(3.5, 2.2, 4.5))
+		_free_cam.look_at(vehicle.global_position + Vector3.UP * 0.75, Vector3.UP)
+		var eul := _free_cam.rotation
+		_free_pitch = eul.x
+		_free_yaw = eul.y
+	set_mode("free")
+	if get_tree() != null:
+		get_tree().paused = true
+
+func exit_photo_mode() -> void:
+	if not photo_mode_active:
+		return
+	photo_mode_active = false
+	if get_tree() != null:
+		get_tree().paused = false
+	set_mode(_pre_photo_mode if _pre_photo_mode != "free" else "chase")
+
+func get_display_mode_name() -> String:
+	if photo_mode_active:
+		return "Photo Mode"
+	if mode == "bonnet":
+		return "Hood"
+	return mode.capitalize()
 
 func bind(target: VehicleController) -> void:
 	_clear_cameras()
@@ -33,6 +79,12 @@ func bind(target: VehicleController) -> void:
 		chase.global_position = chase_anchor.global_position
 		chase.look_at(vehicle.global_position + Vector3.UP * vehicle.definition.dimensions_m.y * 0.55, Vector3.UP)
 	_cameras[&"chase"] = chase
+	_cameras[&"cinematic"] = chase
+	_free_cam = Camera3D.new()
+	_free_cam.name = "FreePhotoCamera"
+	_free_cam.fov = _free_fov
+	add_child(_free_cam)
+	_cameras[&"free"] = _free_cam
 	_add_attached_camera(&"cockpit", &"cockpit", "CockpitCamera", 68.0)
 	_add_attached_camera(&"bonnet", &"bonnet", "BonnetCamera", 70.0)
 	_add_attached_camera(&"bumper", &"bumper", "BumperCamera", 72.0)
@@ -42,6 +94,9 @@ func bind(target: VehicleController) -> void:
 	set_mode(mode if CAMERA_MODES.has(StringName(mode)) else "chase")
 
 func _clear_cameras() -> void:
+	if _free_cam != null and is_instance_valid(_free_cam):
+		_free_cam.queue_free()
+	_free_cam = null
 	if chase != null and is_instance_valid(chase):
 		chase.queue_free()
 	chase = null
@@ -75,19 +130,36 @@ func set_mode(next_mode: String) -> void:
 			chase.global_position = chase_anchor.global_position
 			var look_target := vehicle.global_position + Vector3.UP * vehicle.definition.dimensions_m.y * 0.55
 			chase.look_at(look_target, Vector3.UP)
+	elif mode == "free" and _free_cam != null and vehicle != null:
+		if not photo_mode_active:
+			_free_cam.global_position = vehicle.global_position + Vector3(4.2, 2.4, 4.8)
+			_free_cam.look_at(vehicle.global_position + Vector3.UP * 0.75, Vector3.UP)
+		var eul := _free_cam.rotation
+		_free_pitch = eul.x
+		_free_yaw = eul.y
 	for camera_mode in _cameras:
 		var cam := _cameras[camera_mode] as Camera3D
 		if cam != null and is_instance_valid(cam):
-			cam.current = String(camera_mode) == mode
+			cam.current = (cam == _cameras.get(StringName(mode)))
 	if vehicle != null:
 		vehicle.set_cabin_audio_mode(mode == "cockpit")
 
 func _input(event: InputEvent) -> void:
 	if event is InputEventMouseButton and event.button_index == MOUSE_BUTTON_RIGHT:
 		_mouse_look_held = event.pressed
-	elif event is InputEventMouseMotion and _mouse_look_held and mode == "cockpit":
-		_cockpit_yaw = clampf(_cockpit_yaw - event.relative.x * 0.004, deg_to_rad(-75.0), deg_to_rad(75.0))
-		_cockpit_pitch = clampf(_cockpit_pitch - event.relative.y * 0.004, deg_to_rad(-35.0), deg_to_rad(35.0))
+	elif event is InputEventMouseButton and (mode == "free" or photo_mode_active):
+		var mb := event as InputEventMouseButton
+		if mb.pressed and mb.button_index == MOUSE_BUTTON_WHEEL_UP:
+			set_free_fov(_free_fov - 3.0)
+		elif mb.pressed and mb.button_index == MOUSE_BUTTON_WHEEL_DOWN:
+			set_free_fov(_free_fov + 3.0)
+	elif event is InputEventMouseMotion and _mouse_look_held:
+		if mode == "cockpit":
+			_cockpit_yaw = clampf(_cockpit_yaw - event.relative.x * 0.004, deg_to_rad(-75.0), deg_to_rad(75.0))
+			_cockpit_pitch = clampf(_cockpit_pitch - event.relative.y * 0.004, deg_to_rad(-35.0), deg_to_rad(35.0))
+		elif mode == "free" or photo_mode_active:
+			_free_yaw -= event.relative.x * 0.0045
+			_free_pitch = clampf(_free_pitch - event.relative.y * 0.0045, deg_to_rad(-82.0), deg_to_rad(82.0))
 	elif event is InputEventKey and event.pressed and not event.echo and mode == "cockpit":
 		if event.keycode == KEY_BRACKETLEFT:
 			_seat_offset.z = clampf(_seat_offset.z - 0.03, -0.18, 0.18)
@@ -101,12 +173,39 @@ func _input(event: InputEvent) -> void:
 			_cockpit_yaw = 0.0
 			_cockpit_pitch = 0.0
 			_seat_offset = Vector3.ZERO
-	if event.is_action_pressed("camera_next"):
+	if not photo_mode_active and event.is_action_pressed("camera_next"):
 		var next_index := (CAMERA_MODES.find(StringName(mode)) + 1) % CAMERA_MODES.size()
 		set_mode(String(CAMERA_MODES[next_index]))
 
 func _process(delta: float) -> void:
 	if vehicle == null or not is_instance_valid(vehicle) or vehicle.definition == null:
+		return
+	if mode == "free" or photo_mode_active:
+		if _free_cam != null and is_instance_valid(_free_cam):
+			_free_cam.rotation = Vector3(_free_pitch, _free_yaw, 0.0)
+			var move_dir := Vector3.ZERO
+			if Input.is_key_pressed(KEY_W) or Input.is_key_pressed(KEY_UP):
+				move_dir -= _free_cam.global_transform.basis.z
+			if Input.is_key_pressed(KEY_S) or Input.is_key_pressed(KEY_DOWN):
+				move_dir += _free_cam.global_transform.basis.z
+			if Input.is_key_pressed(KEY_A) or Input.is_key_pressed(KEY_LEFT):
+				move_dir -= _free_cam.global_transform.basis.x
+			if Input.is_key_pressed(KEY_D) or Input.is_key_pressed(KEY_RIGHT):
+				move_dir += _free_cam.global_transform.basis.x
+			if Input.is_key_pressed(KEY_E):
+				move_dir += Vector3.UP
+			if Input.is_key_pressed(KEY_Q):
+				move_dir -= Vector3.UP
+			var fly_spd := 18.0 if Input.is_key_pressed(KEY_SHIFT) else 7.5
+			if move_dir.length_squared() > 0.001:
+				_free_cam.global_position += move_dir.normalized() * fly_spd * delta
+		return
+	if mode == "cinematic" and chase != null and is_instance_valid(chase):
+		_cine_angle = fmod(_cine_angle + delta * 0.24, TAU)
+		var focus := vehicle.global_position + Vector3.UP * (vehicle.definition.dimensions_m.y * 0.45)
+		var cine_offset := Vector3(cos(_cine_angle) * 5.8, 1.35 + sin(_cine_angle * 2.0) * 0.35, sin(_cine_angle) * 5.8)
+		chase.global_position = chase.global_position.lerp(focus + cine_offset, 1.0 - exp(-4.0 * delta))
+		chase.look_at(focus, Vector3.UP)
 		return
 	if mode == "cockpit":
 		# Support controller right-stick cockpit look

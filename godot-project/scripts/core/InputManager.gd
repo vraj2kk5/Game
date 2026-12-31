@@ -27,6 +27,13 @@ var action_keys := {
 	"capture_screenshot": [KEY_F12],
 	"wet_road_toggle": [KEY_O],
 	"toggle_performance": [KEY_F3],
+	"cruise_toggle": [KEY_U],
+	"speed_limiter_toggle": [KEY_Z],
+	"speed_up_limit": [KEY_EQUAL],
+	"speed_down_limit": [KEY_MINUS],
+	"hazard_lights": [KEY_X],
+	"parking_brake": [KEY_J],
+	"photo_mode": [KEY_F4],
 }
 
 var joypad_buttons := {
@@ -128,6 +135,12 @@ func get_keybinds() -> Dictionary:
 				out[action] = int(k.keycode if k.keycode != 0 else k.physical_keycode)
 				break
 	return out
+
+func set_steering_deadzone(deadzone: float) -> void:
+	var dz := clampf(deadzone, 0.01, 0.35)
+	for act in ["steer_left", "steer_right"]:
+		if InputMap.has_action(act):
+			InputMap.action_set_deadzone(act, dz)
 
 func apply_keybinds(binds: Dictionary) -> void:
 	for action in binds:

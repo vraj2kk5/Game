@@ -55,6 +55,7 @@ var _brake_pedal_base := Basis.IDENTITY
 var _light_materials: Dictionary = {}
 var _wiper_pivots: Array[Node3D] = []
 var fuel_level := 0.92
+var fuel_consumed_trip_units := 0.0
 var engine_temp_c := 86.0
 var odometer_km := 0.0
 var trip_km := 0.0
@@ -64,6 +65,18 @@ var esc_active := false
 var wipers_on := false
 var doors_open := false
 var ownership_enabled := true
+var damage_enabled := true
+var cruise_control_active := false
+var cruise_target_kmh := 60.0
+var speed_limiter_active := false
+var speed_limiter_kmh := 80.0
+var hazard_lights_on := false
+var parking_brake_on := false
+var mouse_steering_enabled := false
+var input_sensitivity := 1.0
+var assists_abs := true
+var assists_tcs := true
+var assists_esc := true
 var current_surface_type := 0 # 0=Asphalt, 1=Gravel, 2=Grass
 var _brake_input_live := 0.0
 var _skid_intensity := 0.0
@@ -477,18 +490,50 @@ func _physics_process(delta: float) -> void:
 		wipers_on = not wipers_on
 	if Input.is_action_just_pressed("doors_toggle"):
 		toggle_doors()
+	if Input.is_action_just_pressed("cruise_toggle"):
+		toggle_cruise_control()
+	if Input.is_action_just_pressed("speed_limiter_toggle"):
+		toggle_speed_limiter()
+	if Input.is_action_just_pressed("hazard_lights"):
+		toggle_hazard_lights()
+	if Input.is_action_just_pressed("parking_brake"):
+		parking_brake_on = not parking_brake_on
+		if parking_brake_on:
+			cruise_control_active = false
+	if Input.is_action_just_pressed("speed_up_limit"):
+		adjust_speed_setpoint(10.0)
+	if Input.is_action_just_pressed("speed_down_limit"):
+		adjust_speed_setpoint(-10.0)
+
 	var steer_input := Input.get_action_strength("steer_left") - Input.get_action_strength("steer_right")
+	if mouse_steering_enabled and is_zero_approx(steer_input) and get_viewport() != null:
+		var vp_rect := get_viewport().get_visible_rect()
+		if vp_rect.size.x > 10.0:
+			var norm_x := clampf((get_viewport().get_mouse_position().x / vp_rect.size.x) * 2.0 - 1.0, -1.0, 1.0)
+			if absf(norm_x) > 0.05:
+				steer_input = -norm_x
 	var brake_input := Input.get_action_strength("brake")
 	var reverse_input := Input.get_action_strength("reverse")
 	var handbrake_input := Input.get_action_strength("handbrake")
 	_clutch_input = Input.get_action_strength("clutch") if not automatic_transmission else 0.0
 	var throttle_input := Input.get_action_strength("accelerate") if ignition_on else 0.0
-	if reverse_input > 0.0:
-		throttle_input = 0.0
+	if reverse_input > 0.0 or brake_input > 0.05 or handbrake_input > 0.1 or parking_brake_on or not ignition_on:
+		if reverse_input > 0.0 or brake_input > 0.05 or handbrake_input > 0.1 or not ignition_on:
+			cruise_control_active = false
+		if reverse_input > 0.0:
+			throttle_input = 0.0
+	if cruise_control_active and ignition_on and not _is_reversing and throttle_input < 0.05:
+		var speed_err := cruise_target_kmh - speed_kmh()
+		if speed_err > 0.5:
+			throttle_input = clampf(speed_err * 0.055, 0.08, 0.72)
+	if speed_limiter_active and speed_kmh() > speed_limiter_kmh and not _is_reversing:
+		var excess := speed_kmh() - speed_limiter_kmh
+		throttle_input = clampf(throttle_input - excess * 0.15, 0.0, 0.20)
 	_throttle = move_toward(_throttle, throttle_input, delta * 2.4)
 	var speed_ratio := clampf(speed_mps() / 55.0, 0.0, 1.0)
-	var maximum_steer := lerpf(definition.maximum_steer_angle, definition.steering_at_speed, speed_ratio) * _steer_sens_multiplier
-	_steering = move_toward(_steering, steer_input * maximum_steer, delta * definition.steering_response * _steer_sens_multiplier)
+	var sens_mult := clampf(input_sensitivity, 0.45, 2.0) * _steer_sens_multiplier
+	var maximum_steer := lerpf(definition.maximum_steer_angle, definition.steering_at_speed, speed_ratio) * sens_mult
+	_steering = move_toward(_steering, clampf(steer_input, -1.0, 1.0) * maximum_steer, delta * definition.steering_response * sens_mult)
 	steering = _steering
 
 	var forward_speed := linear_velocity.dot(-global_transform.basis.z)
@@ -503,7 +548,7 @@ func _physics_process(delta: float) -> void:
 			braking = maxf(braking, throttle_input)
 		else:
 			_is_reversing = false
-	var handbrake := handbrake_input
+	var handbrake := maxf(handbrake_input, 1.0 if parking_brake_on else 0.0)
 	_brake_input_live = braking
 	var wet_grip := lerpf(1.0, definition.wet_grip_multiplier, _surface_wetness)
 	_detect_road_surface(wet_grip)
@@ -570,14 +615,14 @@ func _apply_driving_assists(braking: float, handbrake: float) -> void:
 	if driving_profile == DrivingProfile.HARDCORE:
 		return
 	# TCS: trim wheel spin under hard acceleration on slippery gravel/wet
-	if _throttle > 0.45 and min_skid < 0.72 and speed_mps() > 1.5 and engine_force != 0.0:
+	if assists_tcs and _throttle > 0.45 and min_skid < 0.72 and speed_mps() > 1.5 and engine_force != 0.0:
 		tcs_active = true
 		engine_force *= 0.72 if driving_profile == DrivingProfile.ARCADE else 0.85
 	# ABS: flag active modulation under heavy slip braking
-	if braking > 0.40 and min_skid < 0.55 and speed_mps() > 5.0:
+	if assists_abs and braking > 0.40 and min_skid < 0.55 and speed_mps() > 5.0:
 		abs_active = true
 	# ESC: subtle counter-yaw damping when sliding sideways
-	if absf(angular_velocity.y) > 1.25 and speed_mps() > 12.0:
+	if assists_esc and absf(angular_velocity.y) > 1.25 and speed_mps() > 12.0:
 		esc_active = true
 		var yaw_damp := -angular_velocity.y * mass * (0.42 if driving_profile == DrivingProfile.ARCADE else 0.22)
 		apply_torque(Vector3(0.0, yaw_damp, 0.0))
@@ -644,12 +689,13 @@ func _process(_delta: float) -> void:
 		if ignition_on and _throttle > 0.02:
 			var burn := (0.00018 if definition.electric_motor else 0.00032) * _throttle * _delta * _ecu_multiplier
 			fuel_level = maxf(fuel_level - burn, 0.0)
+			fuel_consumed_trip_units += burn * 65.0
 		if dist_km > 0.0:
 			tire_wear = clampf(tire_wear + dist_km * (0.0045 if current_surface_type != 0 else 0.0018), 0.0, 1.0)
 		if _brake_input_live > 0.15 and speed_mps() > 2.0:
 			brake_wear = clampf(brake_wear + _brake_input_live * speed_mps() * _delta * 0.000018, 0.0, 1.0)
 		var spd := speed_mps()
-		if _prev_speed_mps - spd > 11.0 and get_contact_count() > 0:
+		if damage_enabled and _prev_speed_mps - spd > 11.0 and get_contact_count() > 0:
 			vehicle_health = clampf(vehicle_health - (_prev_speed_mps - spd) * 0.0065, 0.20, 1.0)
 		_prev_speed_mps = spd
 	var target_temp := 90.0 + _throttle * 7.0 if ignition_on else 35.0
@@ -663,7 +709,7 @@ func _process(_delta: float) -> void:
 		speed_mps(),
 		gear,
 		ignition_on,
-		_indicator_side != 0,
+		(_indicator_side != 0 or hazard_lights_on),
 		_is_reversing,
 		Input.is_action_pressed("horn"),
 		_shift_event
@@ -735,14 +781,41 @@ func _update_vehicle_lights(delta: float, brake_input: float) -> void:
 		brake_light.light_energy = 1.0 if brake_input > 0.02 else 0.0
 	for index in range(_indicators.size()):
 		var side := -1 if index == 0 else 1
-		_indicators[index].light_energy = 0.8 if _indicator_side == side and indicator_on else 0.0
+		var lit := indicator_on and (hazard_lights_on or _indicator_side == side)
+		_indicators[index].light_energy = 0.8 if lit else 0.0
 	_set_lens_emission("headlamp", headlights_on, Color(0.95, 0.98, 1.0), 3.0)
 	_set_lens_emission("tail", brake_input > 0.02 or headlights_on, Color(1.0, 0.06, 0.02), 3.2 if brake_input > 0.02 else 1.0)
 	_set_lens_emission("reverse", _is_reversing, Color(0.96, 0.98, 1.0), 2.5)
-	_set_lens_emission("turn.front.left", _indicator_side == -1 and indicator_on, Color(1.0, 0.45, 0.02), 2.8)
-	_set_lens_emission("turn.rear.left", _indicator_side == -1 and indicator_on, Color(1.0, 0.45, 0.02), 2.8)
-	_set_lens_emission("turn.front.right", _indicator_side == 1 and indicator_on, Color(1.0, 0.45, 0.02), 2.8)
-	_set_lens_emission("turn.rear.right", _indicator_side == 1 and indicator_on, Color(1.0, 0.45, 0.02), 2.8)
+	var left_sig := indicator_on and (hazard_lights_on or _indicator_side == -1)
+	var right_sig := indicator_on and (hazard_lights_on or _indicator_side == 1)
+	_set_lens_emission("turn.front.left", left_sig, Color(1.0, 0.45, 0.02), 2.8)
+	_set_lens_emission("turn.rear.left", left_sig, Color(1.0, 0.45, 0.02), 2.8)
+	_set_lens_emission("turn.front.right", right_sig, Color(1.0, 0.45, 0.02), 2.8)
+	_set_lens_emission("turn.rear.right", right_sig, Color(1.0, 0.45, 0.02), 2.8)
+
+func toggle_cruise_control() -> void:
+	if not ignition_on or _is_reversing or parking_brake_on:
+		cruise_control_active = false
+		return
+	if cruise_control_active:
+		cruise_control_active = false
+	else:
+		cruise_target_kmh = clampf(maxf(speed_kmh(), 30.0), 20.0, 180.0)
+		cruise_control_active = true
+
+func toggle_speed_limiter() -> void:
+	speed_limiter_active = not speed_limiter_active
+	if speed_limiter_active and speed_kmh() > 25.0:
+		speed_limiter_kmh = clampf(roundf(speed_kmh() / 10.0) * 10.0, 30.0, 180.0)
+
+func toggle_hazard_lights() -> void:
+	hazard_lights_on = not hazard_lights_on
+
+func adjust_speed_setpoint(delta_kmh: float) -> void:
+	if cruise_control_active:
+		cruise_target_kmh = clampf(cruise_target_kmh + delta_kmh, 20.0, 180.0)
+	elif speed_limiter_active:
+		speed_limiter_kmh = clampf(speed_limiter_kmh + delta_kmh, 20.0, 180.0)
 
 func _set_lens_emission(key_substr: String, active: bool, col: Color, energy: float) -> void:
 	for mat_name in _light_materials:

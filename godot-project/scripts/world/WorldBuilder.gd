@@ -30,6 +30,19 @@ var _night_lights: Array[Light3D] = []
 var _stream_groups: Array[Dictionary] = []
 var _road_wetness := 0.0
 var _corridor_grid: Dictionary = {}
+var time_hours := 9.5
+var dynamic_time_enabled := false
+var time_speed_hours_per_sec := 0.03
+var dynamic_weather_enabled := false
+var current_weather := WeatherType.CLEAR
+var _target_wetness := 0.0
+var _target_fog_density := 0.00048
+var _target_fog_color := Color(0.64, 0.70, 0.74)
+var _weather_cycle_timer := 0.0
+var _thunder_timer := 9.0
+var _thunder_flash := 0.0
+var _base_sun_energy := 1.42
+var exposure_override := -1.0
 
 func build() -> void:
 	_build_environment()
@@ -131,38 +144,90 @@ func _build_environment() -> void:
 	ridge_noise.fractal_octaves = 3
 	ridge_noise.fractal_gain = 0.45
 
+func is_night() -> bool:
+	return world_environment != null and world_environment.environment != null and world_environment.environment.sky == night_sky
+
+func _process(delta: float) -> void:
+	if world_environment == null or world_environment.environment == null:
+		return
+	if dynamic_time_enabled:
+		set_time_hours(time_hours + delta * time_speed_hours_per_sec)
+	if dynamic_weather_enabled:
+		_weather_cycle_timer += delta
+		if _weather_cycle_timer >= 85.0:
+			_weather_cycle_timer = 0.0
+			var seq := [WeatherType.CLEAR, WeatherType.CLOUDY, WeatherType.LIGHT_RAIN, WeatherType.HEAVY_RAIN, WeatherType.THUNDERSTORM, WeatherType.FOG, WeatherType.CLOUDY]
+			var idx := (seq.find(current_weather) + 1) % seq.size()
+			set_weather(int(seq[idx]))
+	# Smooth dynamic transition for fog & wet asphalt grip
+	var env := world_environment.environment
+	env.fog_density = move_toward(env.fog_density, _target_fog_density, delta * 0.0035)
+	env.fog_light_color = env.fog_light_color.lerp(_target_fog_color, clampf(delta * 1.4, 0.0, 1.0))
+	if absf(_road_wetness - _target_wetness) > 0.002:
+		set_road_wetness(move_toward(_road_wetness, _target_wetness, delta * 1.35))
+	# Thunderstorm lightning flashes
+	if current_weather == WeatherType.THUNDERSTORM and sun != null:
+		_thunder_timer -= delta
+		if _thunder_timer <= 0.0:
+			_thunder_timer = randf_range(6.5, 13.5)
+			_thunder_flash = 1.0
+		if _thunder_flash > 0.0:
+			_thunder_flash = maxf(_thunder_flash - delta * 6.5, 0.0)
+			sun.light_energy = _base_sun_energy + _thunder_flash * 2.8
+		else:
+			sun.light_energy = _base_sun_energy
+	if exposure_override > 0.0:
+		env.tonemap_exposure = exposure_override
+
+func set_time_hours(h: float) -> void:
+	time_hours = fposmod(h, 24.0)
+	if world_environment == null or sun == null:
+		return
+	var is_nk := time_hours >= 18.4 or time_hours < 5.6
+	set_night_mode(is_nk)
+	if is_nk:
+		_base_sun_energy = 0.08
+		_target_fog_color = Color(0.045, 0.06, 0.09)
+		return
+	var day_frac := clampf((time_hours - 5.6) / 12.8, 0.0, 1.0)
+	var pitch_deg := -lerpf(8.0, 68.0, sin(day_frac * PI))
+	var yaw_deg := lerpf(-78.0, 78.0, day_frac)
+	sun.rotation_degrees = Vector3(pitch_deg, yaw_deg, 0.0)
+	if day_frac < 0.20:
+		sun.light_color = Color(1.0, 0.68, 0.44).lerp(Color(1.0, 0.95, 0.86), day_frac / 0.20)
+		_base_sun_energy = lerpf(0.95, 1.40, day_frac / 0.20)
+		_target_fog_color = Color(0.72, 0.56, 0.48).lerp(Color(0.64, 0.70, 0.74), day_frac / 0.20)
+	elif day_frac > 0.80:
+		var sunset_t := (day_frac - 0.80) / 0.20
+		sun.light_color = Color(1.0, 0.95, 0.86).lerp(Color(1.0, 0.52, 0.26), sunset_t)
+		_base_sun_energy = lerpf(1.40, 0.92, sunset_t)
+		_target_fog_color = Color(0.64, 0.70, 0.74).lerp(Color(0.68, 0.44, 0.36), sunset_t)
+	else:
+		sun.light_color = Color(1.0, 0.97, 0.90)
+		_base_sun_energy = lerpf(1.38, 1.65, sin(day_frac * PI))
+		_target_fog_color = Color(0.64, 0.70, 0.74)
+	sun.light_energy = _base_sun_energy
+	world_environment.environment.fog_light_color = _target_fog_color
+
 func set_time_of_day(tod: int) -> void:
 	if world_environment == null or sun == null:
 		return
 	match tod:
 		TimeOfDay.SUNRISE:
-			set_night_mode(false)
-			sun.rotation_degrees = Vector3(-12.0, -68.0, 0.0)
-			sun.light_color = Color(1.0, 0.72, 0.48)
-			sun.light_energy = 1.1
-			world_environment.environment.fog_light_color = Color(0.72, 0.58, 0.50)
+			set_time_hours(6.0)
 		TimeOfDay.MORNING:
-			set_night_mode(false)
-			sun.rotation_degrees = Vector3(-36.0, -34.0, 0.0)
-			sun.light_color = Color(1.0, 0.95, 0.86)
-			sun.light_energy = 1.42
+			set_time_hours(9.5)
 		TimeOfDay.AFTERNOON:
-			set_night_mode(false)
-			sun.rotation_degrees = Vector3(-62.0, 18.0, 0.0)
-			sun.light_color = Color(1.0, 0.98, 0.92)
-			sun.light_energy = 1.65
+			set_time_hours(13.5)
 		TimeOfDay.SUNSET:
-			set_night_mode(false)
-			sun.rotation_degrees = Vector3(-10.0, 74.0, 0.0)
-			sun.light_color = Color(1.0, 0.54, 0.28)
-			sun.light_energy = 0.98
-			world_environment.environment.fog_light_color = Color(0.68, 0.44, 0.36)
+			set_time_hours(17.9)
 		TimeOfDay.NIGHT:
-			set_night_mode(true)
+			set_time_hours(22.5)
 
 func set_weather(weather: int) -> float:
 	if world_environment == null:
 		return 0.0
+	current_weather = weather
 	var wetness := 0.0
 	var fog_d := 0.00048
 	var rain_amount := 0
@@ -184,9 +249,12 @@ func set_weather(weather: int) -> float:
 		WeatherType.FOG:
 			wetness = 0.25
 			fog_d = 0.0095
-	world_environment.environment.fog_density = fog_d
-	set_road_wetness(wetness)
+	_target_wetness = wetness
+	_target_fog_density = fog_d
 	_update_rain_particles(rain_amount)
+	if DisplayServer.get_name() == "headless":
+		world_environment.environment.fog_density = fog_d
+		set_road_wetness(wetness)
 	return wetness
 
 func _update_rain_particles(amount: int) -> void:
@@ -789,6 +857,15 @@ func _build_settlement() -> void:
 				building.scale = Vector3.ONE * 1.45
 			add_child(building)
 			_register_stream_node(building, position)
+			if building_index % 3 == 0:
+				var porch_light := OmniLight3D.new()
+				porch_light.light_color = Color(1.0, 0.84, 0.58)
+				porch_light.light_energy = 1.5
+				porch_light.omni_range = 16.0
+				porch_light.position = position + Vector3.UP * 3.8
+				porch_light.visible = false
+				add_child(porch_light)
+				_night_lights.append(porch_light)
 			building_index += 1
 
 	# Industrial Depot Warehouses, Agricultural Fields & Side-Road Roundabouts

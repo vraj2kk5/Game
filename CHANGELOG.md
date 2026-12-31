@@ -15,4 +15,10 @@
   - Upgraded `Showroom` with live search, category & spec sorting (`Top Speed`, `Power`, `Torque`, `Weight`, `Price`), 10-field spec sheet, side-by-side active car comparison, paint preview & `Engine Sound` rev preview.
   - Added `My Garage` fleet list with wear/damage bars (`vehicle_health`, `tire_wear`, `brake_wear`, `fuel_level`), Repair/Service, Refuel, and Sell actions.
   - Expanded physics & visual upgrades in `VehicleController.gd`: ECU stages, Turbocharger packages, Weight reduction (`RigidBody3D.mass`), Tire compounds (`Street`, `SemiSlick`, `OffRoad`), Wheel styles, Brake caliper colors, Window tint & Custom license plate + Before/After comparison.
-  - Added `SaveManager` v3 economy & ownership (`credits`, `owned_vehicles`, `sandbox_mode` enabled by default), live controller status & persistent keyboard remapping (`InputManager.gd`).
+  - Added `SaveManager` v4 schema (`credits`, `owned_vehicles`, `sandbox_mode`, `sim_options`, `best_times`), live controller status & persistent keyboard remapping (`InputManager.gd`).
+- **Advanced Open-World Simulation, Missions, Environment & Photo Mode (`GameModeManager.gd`, `CameraRig.gd`, `HUD.gd`, `WorldBuilder.gd`)**:
+  - Added 11 gameplay modes (`Unlimited Free Roam`, `Highway Driving`, `City Driving`, `Time Trial`, `Parking Challenge`, `Precision Driving`, `Fuel Economy Challenge`, `Delivery Mission`, `Taxi Mission`, `Long-Distance Road Trip`, `Custom Session`) with 3D world beacons & GPS routing.
+  - Added continuous 24-hour day/night sun & sky cycle, smooth weather transitions, thunderstorm lightning flashes, night building porch lighting, and night emissive traffic headlights/taillights.
+  - Added cruise control (`U`), speed limiter (`Z`, `+/-`), hazard lights (`X`), parking brake (`J`), optional mechanical collision damage, mouse analog steering, input sensitivity, and independent `ABS`/`TCS`/`ESC` toggles.
+  - Upgraded HUD with speed limit zone badge, digital RPM/fuel bars, warning indicators, windshield rain droplet + wiper clearing overlay, minimal/hidden HUD (`H`), and Metric/Imperial unit selection.
+  - Expanded camera system to 7 modes (`Chase`, `Cockpit`, `Hood`, `Bumper`, `Rear`, `Cinematic`, `Free`) plus full interactive **Photo Mode (`F4`)** with free-fly movement, FOV, exposure, time-of-day, weather adjustments, and clean PNG capture.

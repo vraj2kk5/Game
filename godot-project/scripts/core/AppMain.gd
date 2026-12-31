@@ -13,6 +13,8 @@ var _capture_in_progress := false
 var _road_wetness := 0.0
 var _saved_customizations: Dictionary = {}
 var _saved_settings: Dictionary = {}
+var _sim_options: Dictionary = {}
+var game_modes: Node
 var _credits := 250000
 var _sandbox_mode := true
 var _owned_vehicles: Array[String] = ["sports_coupe72", "suv90", "everyday_evsedan24"]
@@ -101,6 +103,21 @@ func _ready() -> void:
 	if saved.has("discovered_pois") and saved["discovered_pois"] is Dictionary and hud.nav_map != null:
 		hud.nav_map.set_discovered_map(saved["discovered_pois"] as Dictionary)
 
+	game_modes = load("res://scripts/core/GameModeManager.gd").new()
+	game_modes.name = "GameModeManager"
+	add_child(game_modes)
+	game_modes.setup(world, vehicle, hud.nav_map)
+	if saved.has("best_times") and saved["best_times"] is Dictionary:
+		game_modes.best_times = (saved["best_times"] as Dictionary).duplicate(true)
+	hud.set_mode_controller(game_modes)
+	game_modes.mission_completed.connect(func(_m: String, cr: int, _s: String, _pb: bool) -> void:
+		_credits += cr
+		if main_menu != null:
+			main_menu.set_economy_state(_credits, _sandbox_mode, _owned_vehicles)
+		save_progress("Completed " + _m)
+	)
+	_connect_photo_signals()
+
 	main_menu = load("res://scripts/ui/MainMenu.gd").new()
 	main_menu.name = "MainMenu"
 	add_child(main_menu)
@@ -111,6 +128,8 @@ func _ready() -> void:
 	main_menu.set_profile_display(vehicle.driving_profile)
 	_last_reward_odo = vehicle.odometer_km
 	_connect_menu_signals()
+	if saved.has("sim_options") and saved["sim_options"] is Dictionary:
+		_apply_sim_options(saved["sim_options"] as Dictionary)
 	if saved.has("settings") and saved["settings"] is Dictionary:
 		_apply_graphics_settings(saved["settings"] as Dictionary)
 	else:
@@ -305,14 +324,21 @@ func _connect_menu_signals() -> void:
 	main_menu.game_mode_selected.connect(func(gm: String) -> void:
 		if hud != null:
 			hud.set_game_mode(gm)
-		if gm == "Time Trial" and vehicle != null:
-			vehicle.reset_to_route()
-			if hud != null and hud.nav_map != null:
-				hud.nav_map.set_waypoint(world.route.sample_baked(3050.0, true), "Time Trial Finish")
-		elif gm == "Parking Challenge" and vehicle != null and not world.get_pois().is_empty():
-			var hub_pos: Vector3 = world.get_pois()[0]["position"]
-			if hud != null and hud.nav_map != null:
-				hud.nav_map.set_waypoint(hub_pos, "Parking Zone")
+		if game_modes != null:
+			game_modes.start_mode(gm)
+	)
+	main_menu.custom_session_started.connect(func(cfg: Dictionary) -> void:
+		if hud != null:
+			hud.set_game_mode("Custom Session")
+		if game_modes != null:
+			game_modes.start_mode("Custom Session", cfg)
+	)
+	main_menu.photo_mode_requested.connect(func() -> void:
+		_toggle_photo_mode(true)
+	)
+	main_menu.simulation_options_changed.connect(func(opts: Dictionary) -> void:
+		_apply_sim_options(opts)
+		save_progress("Saved simulation settings")
 	)
 	main_menu.ownership_toggled.connect(func(on: bool) -> void:
 		_saved_settings["ownership"] = on
@@ -401,6 +427,8 @@ func _switch_to_index(target_index: int, preserve_transform: bool) -> bool:
 	_vehicle_index = clamped_idx
 	vehicle = next_vehicle
 	_last_reward_odo = vehicle.odometer_km
+	if not _sim_options.is_empty():
+		_apply_sim_options(_sim_options)
 	if camera_rig != null:
 		camera_rig.bind(vehicle)
 	if hud != null:
@@ -431,6 +459,8 @@ func save_progress(feedback: String = "") -> bool:
 		"keybinds": input_manager.get_keybinds() if (input_manager != null and input_manager.has_method("get_keybinds")) else {},
 		"customizations": _saved_customizations,
 		"settings": _saved_settings,
+		"sim_options": _sim_options,
+		"best_times": game_modes.best_times if game_modes != null else {},
 		"discovered_pois": hud.nav_map.get_discovered_map() if (hud != null and hud.nav_map != null) else {},
 	})
 	if main_menu != null and not feedback.is_empty():
@@ -464,6 +494,9 @@ func _process(delta: float) -> void:
 			save_progress()
 		if world != null and vehicle != null and is_instance_valid(vehicle):
 			world.update_streaming(vehicle.global_position)
+			if absf(vehicle._surface_wetness - world._road_wetness) > 0.02:
+				_road_wetness = world._road_wetness
+				vehicle.set_surface_wetness(_road_wetness)
 			_update_station_proximity()
 			if vehicle.odometer_km - _last_reward_odo >= 1.0:
 				var whole_km := int(floor(vehicle.odometer_km - _last_reward_odo))
@@ -471,6 +504,78 @@ func _process(delta: float) -> void:
 				_credits += whole_km * 150
 				if main_menu != null:
 					main_menu.set_economy_state(_credits, _sandbox_mode, _owned_vehicles)
+	if hud != null and camera_rig != null and camera_rig.has_method("get_display_mode_name"):
+		hud.set_camera_label(camera_rig.get_display_mode_name())
+
+func _connect_photo_signals() -> void:
+	if hud == null:
+		return
+	hud.photo_fov_changed.connect(func(fv: float) -> void:
+		if camera_rig != null:
+			camera_rig.set_free_fov(fv)
+	)
+	hud.photo_exposure_changed.connect(func(ex: float) -> void:
+		if world != null:
+			world.exposure_override = ex
+			if world.world_environment != null and world.world_environment.environment != null:
+				world.world_environment.environment.tonemap_exposure = ex
+	)
+	hud.photo_time_changed.connect(func(hrs: float) -> void:
+		if world != null:
+			world.set_time_hours(hrs)
+	)
+	hud.photo_weather_selected.connect(func(wv: int) -> void:
+		if world != null:
+			_road_wetness = world.set_weather(wv)
+	)
+	hud.photo_capture_requested.connect(func() -> void:
+		hud.set_hud_visible_for_capture(false)
+		await _capture_viewport_screenshot("photo")
+		hud.set_hud_visible_for_capture(true)
+	)
+	hud.photo_exit_requested.connect(func() -> void:
+		_toggle_photo_mode(false)
+	)
+
+func _toggle_photo_mode(enter: bool) -> void:
+	if camera_rig == null or hud == null:
+		return
+	if enter:
+		camera_rig.enter_photo_mode()
+		var cur_h := world.time_hours if world != null else 9.5
+		var cur_exp := world.world_environment.environment.tonemap_exposure if (world != null and world.world_environment != null) else 0.92
+		hud.open_photo_mode(true, cur_h, cur_exp, camera_rig._free_fov)
+	else:
+		if world != null:
+			world.exposure_override = -1.0
+		camera_rig.exit_photo_mode()
+		hud.open_photo_mode(false)
+
+func _apply_sim_options(opts: Dictionary) -> void:
+	for k in opts:
+		_sim_options[k] = opts[k]
+	if hud != null and opts.has("units_imperial"):
+		hud.set_units(bool(opts["units_imperial"]))
+	if world != null:
+		if opts.has("dynamic_time"):
+			world.dynamic_time_enabled = bool(opts["dynamic_time"])
+		if opts.has("dynamic_weather"):
+			world.dynamic_weather_enabled = bool(opts["dynamic_weather"])
+	if vehicle != null:
+		if opts.has("damage_enabled"):
+			vehicle.damage_enabled = bool(opts["damage_enabled"])
+		if opts.has("input_sensitivity"):
+			vehicle.input_sensitivity = float(opts["input_sensitivity"])
+		if opts.has("mouse_steer"):
+			vehicle.mouse_steering_enabled = bool(opts["mouse_steer"])
+		if opts.has("abs"):
+			vehicle.assists_abs = bool(opts["abs"])
+		if opts.has("tcs"):
+			vehicle.assists_tcs = bool(opts["tcs"])
+		if opts.has("esc"):
+			vehicle.assists_esc = bool(opts["esc"])
+	if input_manager != null and input_manager.has_method("set_steering_deadzone") and opts.has("steer_deadzone"):
+		input_manager.set_steering_deadzone(float(opts["steer_deadzone"]))
 
 func _update_station_proximity() -> void:
 	if hud == null or world == null or vehicle == null:
@@ -495,7 +600,15 @@ func _notification(what: int) -> void:
 		save_progress()
 
 func _input(event: InputEvent) -> void:
+	if event.is_action_pressed("photo_mode", false) and camera_rig != null:
+		if main_menu != null and main_menu.visible:
+			main_menu.set_menu_open(false)
+		_toggle_photo_mode(not camera_rig.photo_mode_active)
+		return
 	if event.is_action_pressed("pause", false) and main_menu != null:
+		if camera_rig != null and camera_rig.photo_mode_active:
+			_toggle_photo_mode(false)
+			return
 		if hud != null and hud.nav_map != null and hud.nav_map.is_full_map_open():
 			hud.nav_map.toggle_full_map()
 		else:
@@ -636,6 +749,12 @@ func _run_full_screenshot_suite() -> void:
 	await _save_png_to(suite_dir.path_join("10_rain.png"))
 	world.set_weather(WorldBuilder.WeatherType.CLEAR)
 	vehicle.wipers_on = false
+	_toggle_photo_mode(true)
+	hud.photo_time_changed.emit(17.8)
+	hud.photo_fov_changed.emit(48.0)
+	await get_tree().create_timer(0.4, true).timeout
+	await _save_png_to(suite_dir.path_join("03d_photo_mode.png"))
+	_toggle_photo_mode(false)
 	main_menu.set_menu_open(true, "home")
 	await get_tree().create_timer(0.35, true).timeout
 	await _save_png_to(suite_dir.path_join("01_main_menu.png"))

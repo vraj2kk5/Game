@@ -22,6 +22,8 @@ var _pedestrians: Array[Dictionary] = []
 var _pedestrian_mm: MultiMesh = null
 var _signal_time := 0.0
 var _signal_lights: Array[Dictionary] = []
+var _agent_head_mats: Array[StandardMaterial3D] = []
+var _agent_tail_mats: Array[StandardMaterial3D] = []
 
 func setup(world_builder: WorldBuilder, player_vehicle: Node3D) -> void:
 	_world = world_builder
@@ -166,6 +168,34 @@ func _spawn_pool(pool_size: int) -> void:
 			var model_node := scene.instantiate()
 			_clean_traffic_model(model_node, String(preset["prefix"]), preset["paint"])
 			body.add_child(model_node)
+		# Night headlight & taillight emissive lamp pods (minimal draw impact)
+		var hl_mat := StandardMaterial3D.new()
+		hl_mat.albedo_color = Color(0.95, 0.96, 1.0)
+		hl_mat.emission_enabled = true
+		hl_mat.emission = Color(1.0, 0.96, 0.86)
+		hl_mat.emission_energy_multiplier = 0.0
+		_agent_head_mats.append(hl_mat)
+		var tl_mat := StandardMaterial3D.new()
+		tl_mat.albedo_color = Color(0.85, 0.08, 0.05)
+		tl_mat.emission_enabled = true
+		tl_mat.emission = Color(1.0, 0.12, 0.04)
+		tl_mat.emission_energy_multiplier = 0.0
+		_agent_tail_mats.append(tl_mat)
+		for sx in [-sz.x * 0.34, sz.x * 0.34]:
+			var hpod := MeshInstance3D.new()
+			var hm := BoxMesh.new()
+			hm.size = Vector3(0.18, 0.10, 0.05)
+			hm.material = hl_mat
+			hpod.mesh = hm
+			hpod.position = Vector3(sx, sz.y * 0.38, -sz.z * 0.49)
+			body.add_child(hpod)
+			var tpod := MeshInstance3D.new()
+			var tm := BoxMesh.new()
+			tm.size = Vector3(0.20, 0.10, 0.05)
+			tm.material = tl_mat
+			tpod.mesh = tm
+			tpod.position = Vector3(sx, sz.y * 0.42, sz.z * 0.49)
+			body.add_child(tpod)
 		add_child(body)
 
 		var dir_sign := 1.0 if (i % 2 == 0) else -1.0
@@ -224,6 +254,11 @@ func _physics_process(delta: float) -> void:
 			var mat := mats[k] as StandardMaterial3D
 			if mat != null:
 				mat.emission_energy_multiplier = 2.6 if k == sig_state else 0.0
+	var night_on := _world.is_night() if _world.has_method("is_night") else false
+	for hm in _agent_head_mats:
+		hm.emission_energy_multiplier = 3.2 if night_on else 0.0
+	for tm in _agent_tail_mats:
+		tm.emission_energy_multiplier = 2.2 if night_on else 0.0
 
 	var route_len := _world.route.get_baked_length()
 	var player_pos := _player.global_position if _player != null and is_instance_valid(_player) else Vector3(0.0, 9999.0, 0.0)
