@@ -34,6 +34,26 @@ var _steering_wheel_node: Node3D
 var _steering_wheel_base := Basis.IDENTITY
 var _speed_needle_node: Node3D
 var _speed_needle_base := Basis.IDENTITY
+var _fuel_needle_node: Node3D
+var _fuel_needle_base := Basis.IDENTITY
+var _temp_needle_node: Node3D
+var _temp_needle_base := Basis.IDENTITY
+var _door_left_node: Node3D
+var _door_left_base := Basis.IDENTITY
+var _door_right_node: Node3D
+var _door_right_base := Basis.IDENTITY
+var _light_materials: Dictionary = {}
+var _wiper_pivots: Array[Node3D] = []
+var fuel_level := 0.92
+var engine_temp_c := 86.0
+var odometer_km := 0.0
+var trip_km := 0.0
+var abs_active := false
+var tcs_active := false
+var wipers_on := false
+var doors_open := false
+var _wiper_phase := 0.0
+var _door_anim := 0.0
 var _camera_anchors: Dictionary = {}
 var _headlights: Array[SpotLight3D] = []
 var _brake_lights: Array[OmniLight3D] = []
@@ -68,6 +88,15 @@ func cleanup() -> void:
 	model = null
 	_steering_wheel_node = null
 	_speed_needle_node = null
+	_fuel_needle_node = null
+	_temp_needle_node = null
+	_door_left_node = null
+	_door_right_node = null
+	_light_materials.clear()
+	for wp in _wiper_pivots:
+		if wp != null and is_instance_valid(wp):
+			wp.queue_free()
+	_wiper_pivots.clear()
 	_camera_anchors.clear()
 	for hl in _headlights:
 		if hl != null and is_instance_valid(hl):
@@ -233,6 +262,39 @@ func _resolve_animated_model_nodes() -> void:
 		push_error("Vehicle interior is missing its steering wheel node: " + String(definition.identifier))
 	if _speed_needle_node == null:
 		push_error("Vehicle interior is missing its speedometer needle: " + String(definition.identifier))
+	_fuel_needle_node = _find_model_node(String(definition.model_prefix) + ".needle.fuel")
+	if _fuel_needle_node != null:
+		_fuel_needle_base = _fuel_needle_node.basis
+	_temp_needle_node = _find_model_node(String(definition.model_prefix) + ".needle.temperature")
+	if _temp_needle_node != null:
+		_temp_needle_base = _temp_needle_node.basis
+	_door_left_node = _find_model_node(String(definition.model_prefix) + ".door.left")
+	if _door_left_node != null:
+		_door_left_base = _door_left_node.basis
+	_door_right_node = _find_model_node(String(definition.model_prefix) + ".door.right")
+	if _door_right_node != null:
+		_door_right_base = _door_right_node.basis
+	_build_windshield_wipers()
+
+func _build_windshield_wipers() -> void:
+	var wiper_mat := StandardMaterial3D.new()
+	wiper_mat.albedo_color = Color(0.08, 0.09, 0.10)
+	wiper_mat.roughness = 0.45
+	var base_y := definition.driver_eye_position.y - 0.24
+	var base_z := definition.driver_eye_position.z - 0.85
+	for wx in [-0.36, 0.14]:
+		var pivot := Node3D.new()
+		pivot.name = "WiperPivot"
+		pivot.position = Vector3(wx, base_y, base_z)
+		var arm := MeshInstance3D.new()
+		var abox := BoxMesh.new()
+		abox.size = Vector3(0.46, 0.018, 0.022)
+		abox.material = wiper_mat
+		arm.mesh = abox
+		arm.position = Vector3(0.22, 0.04, -0.02)
+		pivot.add_child(arm)
+		add_child(pivot)
+		_wiper_pivots.append(pivot)
 
 func _find_model_node(target_name: String) -> Node3D:
 	if model == null:
@@ -304,11 +366,19 @@ func set_cabin_audio_mode(enabled: bool) -> void:
 
 func set_surface_wetness(wetness: float) -> void:
 	_surface_wetness = clampf(wetness, 0.0, 1.0)
+	if _audio_controller != null and _audio_controller.has_method("set_surface_wetness"):
+		_audio_controller.set_surface_wetness(_surface_wetness)
 	if definition == null:
 		return
-	var grip_scale := lerpf(1.0, definition.wet_grip_multiplier, _surface_wetness)
+	var grip_scale := lerpf(1.0, definition.wet_grip_multiplier, _surface_wetness) * _grip_multiplier
 	for wheel in _vehicle_wheels:
 		wheel.wheel_friction_slip = definition.tire_friction_slip * grip_scale
+
+func refuel_or_recharge(amount: float = 1.0) -> void:
+	fuel_level = clampf(fuel_level + amount, 0.0, 1.0)
+
+func toggle_doors() -> void:
+	doors_open = not doors_open
 
 func toggle_ignition() -> void:
 	ignition_on = not ignition_on
@@ -360,6 +430,10 @@ func _physics_process(delta: float) -> void:
 		shift_down()
 	if Input.is_action_just_pressed("headlights"):
 		headlights_on = not headlights_on
+	if Input.is_action_just_pressed("wipers"):
+		wipers_on = not wipers_on
+	if Input.is_action_just_pressed("doors_toggle"):
+		toggle_doors()
 	var steer_input := Input.get_action_strength("steer_left") - Input.get_action_strength("steer_right")
 	var brake_input := Input.get_action_strength("brake")
 	var reverse_input := Input.get_action_strength("reverse")
@@ -457,6 +531,14 @@ func _apply_road_loads() -> void:
 func _process(_delta: float) -> void:
 	if not initialized:
 		return
+	var dist_km := speed_mps() * _delta * 0.001
+	odometer_km += dist_km
+	trip_km += dist_km
+	if ignition_on and _throttle > 0.02:
+		var burn := (0.00018 if definition.electric_motor else 0.00032) * _throttle * _delta
+		fuel_level = maxf(fuel_level - burn, 0.0)
+	var target_temp := 90.0 + _throttle * 7.0 if ignition_on else 35.0
+	engine_temp_c = move_toward(engine_temp_c, target_temp, _delta * 2.5)
 	_update_visual_animation(_delta)
 	_audio_controller.set_vehicle_state(
 		cruise_rpm,
@@ -489,6 +571,28 @@ func _update_visual_animation(delta: float) -> void:
 		var needle_fraction := clampf(speed_kmh() / definition.speedometer_max_kmh, 0.0, 1.0)
 		var sweep := deg_to_rad(-270.0) * needle_fraction
 		_speed_needle_node.basis = _speed_needle_base * Basis(definition.needle_axis.normalized(), sweep)
+	if _fuel_needle_node != null:
+		var fuel_sweep := deg_to_rad(-90.0) * clampf(fuel_level, 0.0, 1.0)
+		_fuel_needle_node.basis = _fuel_needle_base * Basis(definition.needle_axis.normalized(), fuel_sweep)
+	if _temp_needle_node != null:
+		var temp_frac := clampf((engine_temp_c - 40.0) / 80.0, 0.0, 1.0)
+		var temp_sweep := deg_to_rad(-90.0) * temp_frac
+		_temp_needle_node.basis = _temp_needle_base * Basis(definition.needle_axis.normalized(), temp_sweep)
+	if wipers_on or _surface_wetness > 0.35:
+		_wiper_phase += delta * (4.8 if _surface_wetness > 0.7 else 3.2)
+		var wiper_ang := sin(_wiper_phase) * 0.42
+		for wp in _wiper_pivots:
+			if wp != null and is_instance_valid(wp):
+				wp.rotation.z = wiper_ang
+	else:
+		for wp in _wiper_pivots:
+			if wp != null and is_instance_valid(wp):
+				wp.rotation.z = move_toward(wp.rotation.z, 0.0, delta * 3.0)
+	_door_anim = move_toward(_door_anim, 1.0 if doors_open else 0.0, delta * 2.8)
+	if _door_left_node != null:
+		_door_left_node.basis = _door_left_base * Basis(Vector3.UP, deg_to_rad(-55.0 * _door_anim))
+	if _door_right_node != null:
+		_door_right_node.basis = _door_right_base * Basis(Vector3.UP, deg_to_rad(55.0 * _door_anim))
 
 func _update_vehicle_lights(delta: float, brake_input: float) -> void:
 	_indicator_time += delta
@@ -504,6 +608,22 @@ func _update_vehicle_lights(delta: float, brake_input: float) -> void:
 	for index in range(_indicators.size()):
 		var side := -1 if index == 0 else 1
 		_indicators[index].light_energy = 0.8 if _indicator_side == side and indicator_on else 0.0
+	_set_lens_emission("headlamp", headlights_on, Color(0.95, 0.98, 1.0), 3.0)
+	_set_lens_emission("tail", brake_input > 0.02 or headlights_on, Color(1.0, 0.06, 0.02), 3.2 if brake_input > 0.02 else 1.0)
+	_set_lens_emission("reverse", _is_reversing, Color(0.96, 0.98, 1.0), 2.5)
+	_set_lens_emission("turn.front.left", _indicator_side == -1 and indicator_on, Color(1.0, 0.45, 0.02), 2.8)
+	_set_lens_emission("turn.rear.left", _indicator_side == -1 and indicator_on, Color(1.0, 0.45, 0.02), 2.8)
+	_set_lens_emission("turn.front.right", _indicator_side == 1 and indicator_on, Color(1.0, 0.45, 0.02), 2.8)
+	_set_lens_emission("turn.rear.right", _indicator_side == 1 and indicator_on, Color(1.0, 0.45, 0.02), 2.8)
+
+func _set_lens_emission(key_substr: String, active: bool, col: Color, energy: float) -> void:
+	for mat_name in _light_materials:
+		if key_substr in String(mat_name).to_lower():
+			var mat := _light_materials[mat_name] as StandardMaterial3D
+			if mat != null:
+				mat.emission_enabled = active
+				mat.emission = col
+				mat.emission_energy_multiplier = energy if active else 0.0
 
 func apply_garage_tuning(power_mult: float, brake_mult: float, grip_mult: float) -> void:
 	_power_multiplier = clampf(power_mult, 0.8, 1.6)
@@ -621,10 +741,12 @@ func _ensure_mirror_rig() -> void:
 	var mirror_quad := MeshInstance3D.new()
 	mirror_quad.name = "RearMirrorGlass"
 	var quad := QuadMesh.new()
-	quad.size = Vector2(0.18, 0.052)
+	quad.size = Vector2(0.165, 0.044)
+	quad.material = _mirror_material
 	mirror_quad.mesh = quad
-	mirror_quad.material_override = _mirror_material
-	mirror_quad.position = Vector3(0.0, definition.dimensions_m.y * 0.74, -0.34)
+	# Center inside the windshield top-center interior mirror housing
+	mirror_quad.position = Vector3(-0.028, definition.driver_eye_position.y + 0.066, definition.driver_eye_position.z - 0.62)
+	mirror_quad.rotation_degrees = Vector3(-10.0, -8.0, 0.0)
 	add_child(mirror_quad)
 	_mirror_quad = mirror_quad
 
@@ -640,6 +762,15 @@ func _prepare_paint_materials(parent: Node) -> void:
 				var mat_name := material.resource_name.to_lower()
 				if "mirror" in mat_name and _mirror_material != null:
 					mesh_instance.set_surface_override_material(surface, _mirror_material)
+				elif ".light." in mat_name:
+					var lmat := material.duplicate() as StandardMaterial3D
+					mesh_instance.set_surface_override_material(surface, lmat)
+					_light_materials[material.resource_name] = lmat
+				elif "reflector" in mat_name or "chrome" in mat_name:
+					var chrome := material.duplicate() as StandardMaterial3D
+					chrome.metallic = 0.96
+					chrome.roughness = 0.06
+					mesh_instance.set_surface_override_material(surface, chrome)
 				elif "glass" in mat_name or "window" in mat_name or "windshield" in mat_name:
 					var glass := material.duplicate() as StandardMaterial3D
 					glass.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA

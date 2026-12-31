@@ -16,6 +16,7 @@ var action_keys := {
 	"indicator_left": [KEY_Q],
 	"indicator_right": [KEY_E],
 	"wipers": [KEY_P],
+	"doors_toggle": [KEY_K],
 	"camera_next": [KEY_C],
 	"pause": [KEY_ESCAPE],
 	"map": [KEY_M],
