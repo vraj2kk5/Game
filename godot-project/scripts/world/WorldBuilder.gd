@@ -15,7 +15,11 @@ var route: Curve3D
 var auxiliary_routes: Array[Curve3D] = []
 var terrain_noise := FastNoiseLite.new()
 var ridge_noise := FastNoiseLite.new()
+enum TimeOfDay { SUNRISE, MORNING, AFTERNOON, SUNSET, NIGHT }
+enum WeatherType { CLEAR, CLOUDY, LIGHT_RAIN, HEAVY_RAIN, THUNDERSTORM, FOG }
+
 var world_environment: WorldEnvironment
+var _rain_particles: GPUParticles3D
 var sun: DirectionalLight3D
 var day_sky: Sky
 var night_sky: Sky
@@ -96,6 +100,89 @@ func _build_environment() -> void:
 	ridge_noise.frequency = 0.0045
 	ridge_noise.fractal_octaves = 3
 	ridge_noise.fractal_gain = 0.45
+
+func set_time_of_day(tod: int) -> void:
+	if world_environment == null or sun == null:
+		return
+	match tod:
+		TimeOfDay.SUNRISE:
+			set_night_mode(false)
+			sun.rotation_degrees = Vector3(-12.0, -68.0, 0.0)
+			sun.light_color = Color(1.0, 0.72, 0.48)
+			sun.light_energy = 1.05
+			world_environment.environment.fog_light_color = Color(0.72, 0.58, 0.50)
+		TimeOfDay.MORNING:
+			set_night_mode(false)
+			sun.rotation_degrees = Vector3(-39.0, -32.0, 0.0)
+			sun.light_color = Color(1.0, 0.95, 0.84)
+			sun.light_energy = 1.45
+		TimeOfDay.AFTERNOON:
+			set_night_mode(false)
+			sun.rotation_degrees = Vector3(-62.0, 18.0, 0.0)
+			sun.light_color = Color(1.0, 0.98, 0.92)
+			sun.light_energy = 1.65
+		TimeOfDay.SUNSET:
+			set_night_mode(false)
+			sun.rotation_degrees = Vector3(-10.0, 74.0, 0.0)
+			sun.light_color = Color(1.0, 0.54, 0.28)
+			sun.light_energy = 0.95
+			world_environment.environment.fog_light_color = Color(0.68, 0.44, 0.36)
+		TimeOfDay.NIGHT:
+			set_night_mode(true)
+
+func set_weather(weather: int) -> float:
+	if world_environment == null:
+		return 0.0
+	var wetness := 0.0
+	var fog_d := 0.0006
+	var rain_amount := 0
+	match weather:
+		WeatherType.CLEAR:
+			wetness = 0.0
+			fog_d = 0.0006
+		WeatherType.CLOUDY:
+			wetness = 0.15
+			fog_d = 0.0014
+		WeatherType.LIGHT_RAIN:
+			wetness = 0.65
+			fog_d = 0.0024
+			rain_amount = 900
+		WeatherType.HEAVY_RAIN, WeatherType.THUNDERSTORM:
+			wetness = 1.0
+			fog_d = 0.0038
+			rain_amount = 2200
+		WeatherType.FOG:
+			wetness = 0.25
+			fog_d = 0.0095
+	world_environment.environment.fog_density = fog_d
+	set_road_wetness(wetness)
+	_update_rain_particles(rain_amount)
+	return wetness
+
+func _update_rain_particles(amount: int) -> void:
+	if amount <= 0:
+		if _rain_particles != null:
+			_rain_particles.emitting = false
+		return
+	if _rain_particles == null:
+		_rain_particles = GPUParticles3D.new()
+		_rain_particles.name = "WeatherRainParticles"
+		_rain_particles.amount = 2200
+		_rain_particles.lifetime = 0.9
+		var mat := ParticleProcessMaterial.new()
+		mat.emission_shape = ParticleProcessMaterial.EMISSION_SHAPE_BOX
+		mat.emission_box_extents = Vector3(24.0, 1.0, 24.0)
+		mat.direction = Vector3(0.0, -1.0, 0.0)
+		mat.initial_velocity_min = 18.0
+		mat.initial_velocity_max = 24.0
+		_rain_particles.process_material = mat
+		var drop := BoxMesh.new()
+		drop.size = Vector3(0.02, 0.45, 0.02)
+		_rain_particles.draw_pass_1 = drop
+		_rain_particles.position = get_start_position() + Vector3.UP * 14.0
+		add_child(_rain_particles)
+	_rain_particles.amount = amount
+	_rain_particles.emitting = true
 
 func set_night_mode(enabled: bool) -> void:
 	if world_environment == null or sun == null:
