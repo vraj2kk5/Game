@@ -446,6 +446,35 @@ func _update_vehicle_lights(delta: float, brake_input: float) -> void:
 		var side := -1 if index == 0 else 1
 		_indicators[index].light_energy = 0.8 if _indicator_side == side and indicator_on else 0.0
 
+func apply_garage_tuning(power_mult: float, brake_mult: float, grip_mult: float) -> void:
+	_power_multiplier = clampf(power_mult, 0.8, 1.6)
+	_brake_multiplier = clampf(brake_mult, 0.8, 1.5)
+	_grip_multiplier = clampf(grip_mult, 0.8, 1.4)
+	for child in get_children():
+		if child is VehicleWheel3D:
+			(child as VehicleWheel3D).wheel_friction_slip = definition.tire_grip * _grip_multiplier
+
+func set_paint_finish(metallic: float, roughness: float, clearcoat: float) -> void:
+	if model == null:
+		return
+	_apply_paint_finish_recursive(model, metallic, roughness, clearcoat)
+
+func _apply_paint_finish_recursive(parent: Node, metallic: float, roughness: float, clearcoat: float) -> void:
+	if parent is MeshInstance3D:
+		var mesh_instance := parent as MeshInstance3D
+		if mesh_instance.mesh != null:
+			for surface in range(mesh_instance.mesh.get_surface_count()):
+				var material := mesh_instance.get_active_material(surface) as StandardMaterial3D
+				if material != null and definition.customizable_material_slots.has(material.resource_name):
+					var paint := material.duplicate() as StandardMaterial3D
+					paint.metallic = metallic
+					paint.roughness = roughness
+					paint.clearcoat_enabled = clearcoat > 0.05
+					paint.clearcoat = clearcoat
+					mesh_instance.set_surface_override_material(surface, paint)
+	for child in parent.get_children():
+		_apply_paint_finish_recursive(child, metallic, roughness, clearcoat)
+
 func set_paint_color(color: Color) -> void:
 	if model == null or definition == null:
 		push_error("Cannot apply vehicle paint before the vehicle model is initialized.")
@@ -456,6 +485,9 @@ func set_paint_color(color: Color) -> void:
 enum DrivingProfile { ARCADE, SIMULATION, HARDCORE }
 
 var driving_profile: int = DrivingProfile.SIMULATION
+var _power_multiplier := 1.0
+var _brake_multiplier := 1.0
+var _grip_multiplier := 1.0
 var _mirror_viewport: SubViewport = null
 var _mirror_cam: Camera3D = null
 var _mirror_material: StandardMaterial3D = null
