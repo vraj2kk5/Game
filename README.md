@@ -1,12 +1,12 @@
 # APEX HORIZON
 
-Native **Godot 4.5 (Forward+ Vulkan)** open-world driving simulator built around a **26.27 km** connected Indian-inspired road network, **33 distinct vehicles**, animated cockpit instrumentation, left-hand AI 3D traffic with signals, offline GPS navigation & minimap, interactive 3D showroom/garage, and persistent `user://` save recovery.
+Native **Godot 4.5 (Forward+ Vulkan)** open-world driving simulator built around a **30.40 km** connected Indian-inspired road network, **33 distinct vehicles**, animated cockpit instrumentation, left-hand AI 3D traffic with signals & pedestrians, Dijkstra GPS navigation & minimap, interactive 3D showroom/garage, and persistent `user://` save recovery.
 
 ## Implemented Features
 - **33 Distinct Vehicles**: 3 high-detail CC0 vehicles (`sports_coupe72`, `suv90`, `everyday_evsedan24`) + 30 Blender 4.5 generated original vehicles across Hatchbacks, Sedans, Compact SUVs, Off-Road 4x4s, Pickups, Luxury Saloons, Sports Coupes, Hybrids, Supercars/Hyper-EVs, and Commercial Vehicles (Van, Cargo Truck, City Bus).
-- **26.27 km Connected Open-World Road Network**:
-  - 4.03 km main spline corridor + 2.54 km side-road loop (`Intersection_1100`, `Intersection_2920`, `SideRoadConnector`) + 19.69 km across 6 expansion highways/passes (`WesternCityLoop`, `MountainHairpinPass`, `IndustrialCargoLoop`, `VillageCountrysideRing`, `CoastalOuterBypass`, `HighlandForestCircuit`).
-  - Graded terrain corridors with sloped embankments, concrete Jersey medians, expressway tunnel & viaduct bridge piers, green overhead NH gantries, Indian Petrol Station, EV Fast-Charge Hub, Dhabas, settlements, streetlights, and organic MultiMesh canopy/palm/grass foliage.
+- **30.40 km Connected Open-World Road Network**:
+  - 4.03 km main spline corridor + 2.54 km side-road loop (`Intersection_1100`, `Intersection_2920`, `SideRoadConnector`) + 23.82 km across 9 connected highways/passes (`WesternCityLoop`, `MountainHairpinPass`, `IndustrialCargoLoop`, `VillageCountrysideRing`, `CoastalOuterBypass`, `HighlandForestCircuit`, `CityCommercialDistrictLoop`, `AgriculturalVillageCircuit`, `ExpresswayServiceBypass`).
+  - Graded terrain corridors with sloped embankments, concrete Jersey medians, expressway tunnel & viaduct bridge piers, 2 roundabouts, agricultural fields, green overhead NH gantries, Indian Petrol Station, EV Fast-Charge Hub, Service Garage bay, Dhabas, settlements, streetlights, and world-streamed district chunks.
 - **Vehicle & Cockpit Realism**:
   - 5-spoke alloys, brake discs & painted calipers, openable doors/hood/trunk (`K`), centered live `SubViewport` rear-view mirror, chrome exterior mirrors, animated steering wheel, speedometer/RPM/fuel/temperature dials, throttle/brake pedals, windshield wipers (`P`), emissive GLB headlamps/brake/reverse/turn lenses, surface detection (`ASPHALT`, `GRAVEL`, `GRASS`), ABS/TCS/ESC driving profiles (`ARCADE`, `SIMULATION`, `HARDCORE`), and spatial `AudioStreamPlayer3D` engine/turbo/EV/skid/gravel/wind/wet-road synthesis with master volume control.
 - **Intelligent Left-Hand 3D Traffic**:

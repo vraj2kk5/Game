@@ -6,7 +6,7 @@ const ROUTE_STEP := 20.0
 const ROAD_TERRAIN_CLEARANCE := 0.85
 const ROAD_HALF_WIDTH := 3.55
 const SHOULDER_WIDTH := 1.8
-const TERRAIN_HALF_WIDTH := 1040.0
+const TERRAIN_HALF_WIDTH := 1120.0
 const TERRAIN_HALF_LENGTH := 2300.0
 const TERRAIN_STEP := 22.0
 const ROAD_SAMPLE_STEP := 4.0
@@ -291,8 +291,11 @@ func _prepare_expansion_curves() -> void:
 		{"name": "MountainHairpinPass", "d0": 620.0, "d1": 3450.0, "lat_peak": -880.0, "elev": 22.0},
 		{"name": "IndustrialCargoLoop", "d0": 950.0, "d1": 3080.0, "lat_peak": 560.0, "elev": 0.0},
 		{"name": "VillageCountrysideRing", "d0": 420.0, "d1": 3580.0, "lat_peak": 340.0, "elev": 3.0},
-		{"name": "CoastalOuterBypass", "d0": 320.0, "d1": 3760.0, "lat_peak": 920.0, "elev": 2.0},
+		{"name": "CoastalOuterBypass", "d0": 320.0, "d1": 3760.0, "lat_peak": 780.0, "elev": 4.0},
 		{"name": "HighlandForestCircuit", "d0": 380.0, "d1": 3680.0, "lat_peak": -680.0, "elev": 14.0},
+		{"name": "CityCommercialDistrictLoop", "d0": 540.0, "d1": 1300.0, "lat_peak": -340.0, "elev": 1.5},
+		{"name": "AgriculturalVillageCircuit", "d0": 2660.0, "d1": 3620.0, "lat_peak": 410.0, "elev": 3.5},
+		{"name": "ExpresswayServiceBypass", "d0": 1320.0, "d1": 2680.0, "lat_peak": -230.0, "elev": 0.0},
 	]
 	for spec in specs:
 		var c := Curve3D.new()
@@ -302,7 +305,7 @@ func _prepare_expansion_curves() -> void:
 		var lat_peak: float = spec["lat_peak"]
 		var elev: float = spec["elev"]
 		var pts: Array[Vector3] = []
-		var steps := 44
+		var steps := 64
 		for s in range(steps + 1):
 			var u := float(s) / float(steps)
 			var d := lerpf(d0, d1, u)
@@ -785,7 +788,99 @@ func _build_settlement() -> void:
 			if building_index % scenes.size() != 0:
 				building.scale = Vector3.ONE * 1.45
 			add_child(building)
+			_register_stream_node(building, position)
 			building_index += 1
+
+	# Industrial Depot Warehouses, Agricultural Fields & Side-Road Roundabouts
+	_build_world_districts()
+
+func _register_stream_node(node: Node3D, center_pos: Vector3) -> void:
+	_stream_groups.append({"node": node, "center": center_pos})
+
+func _build_world_districts() -> void:
+	var district_root := Node3D.new()
+	district_root.name = "WorldDistrictProps"
+	add_child(district_root)
+
+	# 1. Two Side-Road Roundabout Islands at SideRoadConnector endpoints (+180m east junctions)
+	var island_mat := StandardMaterial3D.new()
+	island_mat.albedo_color = Color(0.28, 0.42, 0.22)
+	island_mat.roughness = 0.90
+	var curb_mat := StandardMaterial3D.new()
+	curb_mat.albedo_color = Color(0.54, 0.55, 0.53)
+	curb_mat.roughness = 0.85
+	for station: float in [1100.0, 2920.0]:
+		var rpt := _side_road_point(route, station, 180.0)
+		var rb := Node3D.new()
+		rb.name = "RoundaboutIsland_%d" % int(station)
+		rb.position = rpt + Vector3.UP * 0.08
+		var curb := MeshInstance3D.new()
+		var cm := CylinderMesh.new()
+		cm.top_radius = 6.2
+		cm.bottom_radius = 6.6
+		cm.height = 0.42
+		cm.material = curb_mat
+		curb.mesh = cm
+		rb.add_child(curb)
+		var lawn := MeshInstance3D.new()
+		var lm := CylinderMesh.new()
+		lm.top_radius = 5.4
+		lm.bottom_radius = 5.4
+		lm.height = 0.48
+		lm.material = island_mat
+		lawn.mesh = lm
+		rb.add_child(lawn)
+		district_root.add_child(rb)
+		_register_stream_node(rb, rpt)
+		pois.append({"name": ("South Roundabout" if station < 2000.0 else "North Roundabout"), "type": "roundabout", "position": rpt})
+
+	# 2. Highway Service Center Garage & Parking Apron at station 1310m (west shoulder)
+	var srv_pos := route.sample_baked(1310.0, true)
+	var srv_tan := _route_tangent(1310.0)
+	var srv_side := Vector3(-srv_tan.z, 0.0, srv_tan.x).normalized()
+	var srv_loc := srv_pos - srv_side * 16.5
+	srv_loc.y = _graded_terrain_height(srv_loc.x, srv_loc.z)
+	var garage_node := Node3D.new()
+	garage_node.name = "HighwayServiceGarage"
+	garage_node.position = srv_loc
+	garage_node.basis = Basis.looking_at(srv_tan, Vector3.UP)
+	var gbay := MeshInstance3D.new()
+	var gbox := BoxMesh.new()
+	gbox.size = Vector3(11.0, 4.8, 15.0)
+	var gmat := StandardMaterial3D.new()
+	gmat.albedo_color = Color(0.16, 0.34, 0.56)
+	gmat.roughness = 0.52
+	gbox.material = gmat
+	gbay.mesh = gbox
+	gbay.position = Vector3(0.0, 2.4, 0.0)
+	garage_node.add_child(gbay)
+	district_root.add_child(garage_node)
+	_register_stream_node(garage_node, srv_loc)
+
+	# 3. Marked Parking Zones + Agricultural Green Fields along loops
+	var field_mat := StandardMaterial3D.new()
+	field_mat.albedo_color = Color(0.24, 0.44, 0.16)
+	field_mat.roughness = 0.94
+	for ex in expansion_routes:
+		var nm: String = ex["name"]
+		var ec := ex["curve"] as Curve3D
+		if "Agricultural" in nm:
+			for fstep in [0.25, 0.50, 0.75]:
+				var fpt := ec.sample_baked(ec.get_baked_length() * fstep, true)
+				var fmesh := MeshInstance3D.new()
+				var fbox := BoxMesh.new()
+				fbox.size = Vector3(48.0, 0.25, 64.0)
+				fbox.material = field_mat
+				fmesh.mesh = fbox
+				fmesh.position = Vector3(fpt.x + 36.0, _graded_terrain_height(fpt.x + 36.0, fpt.z) + 0.05, fpt.z)
+				district_root.add_child(fmesh)
+				_register_stream_node(fmesh, fmesh.position)
+		elif "CityCommercial" in nm:
+			var cpt := ec.sample_baked(ec.get_baked_length() * 0.5, true)
+			pois.append({"name": "Modern City Plaza Parking", "type": "parking", "position": cpt})
+		elif "Industrial" in nm:
+			var ipt := ec.sample_baked(ec.get_baked_length() * 0.5, true)
+			pois.append({"name": "Industrial Cargo Yard", "type": "parking", "position": ipt})
 
 func _build_indian_landmarks() -> void:
 	var landmarks := Node3D.new()

@@ -82,6 +82,8 @@ func _ready() -> void:
 	add_child(hud)
 	hud.bind(vehicle)
 	hud.setup_navigation(world)
+	if saved.has("discovered_pois") and saved["discovered_pois"] is Dictionary and hud.nav_map != null:
+		hud.nav_map.set_discovered_map(saved["discovered_pois"] as Dictionary)
 
 	main_menu = load("res://scripts/ui/MainMenu.gd").new()
 	main_menu.name = "MainMenu"
@@ -297,6 +299,7 @@ func save_progress(feedback: String = "") -> bool:
 		"night_mode": world_environment_is_night(),
 		"customizations": _saved_customizations,
 		"settings": _saved_settings,
+		"discovered_pois": hud.nav_map.get_discovered_map() if (hud != null and hud.nav_map != null) else {},
 	})
 	if main_menu != null and not feedback.is_empty():
 		main_menu.set_save_feedback(feedback if ok else "Save failed")
@@ -337,11 +340,16 @@ func _update_station_proximity() -> void:
 	var prompt := ""
 	for poi in world.get_pois():
 		var t := String(poi["type"])
-		if t in ["fuel", "ev", "garage"]:
-			var d := vehicle.global_position.distance_to(poi["position"] as Vector3)
-			if d < 26.0:
-				prompt = "[F] Service / Refuel (%s)" % String(poi["name"])
-				break
+		var d := vehicle.global_position.distance_to(poi["position"] as Vector3)
+		if t == "garage" and d < 28.0:
+			prompt = "[F] Enter Garage & Repair (%s)" % String(poi["name"])
+			break
+		elif t in ["fuel", "ev"] and d < 26.0:
+			prompt = "[F] Refuel / Charge (%s)" % String(poi["name"])
+			break
+		elif t == "parking" and d < 24.0:
+			prompt = "Parked in %s" % String(poi["name"])
+			break
 	hud.set_station_prompt(prompt)
 
 func _notification(what: int) -> void:
@@ -362,7 +370,13 @@ func _input(event: InputEvent) -> void:
 		return
 	if event is InputEventKey and event.pressed and not event.echo and event.keycode == KEY_F and vehicle != null:
 		for poi in world.get_pois():
-			if String(poi["type"]) in ["fuel", "ev", "garage"] and vehicle.global_position.distance_to(poi["position"] as Vector3) < 28.0:
+			var pt := String(poi["type"])
+			if pt == "garage" and vehicle.global_position.distance_to(poi["position"] as Vector3) < 28.0:
+				vehicle.refuel_or_recharge(1.0)
+				vehicle.engine_temp_c = 86.0
+				main_menu.set_menu_open(true, "garage")
+				return
+			elif pt in ["fuel", "ev"] and vehicle.global_position.distance_to(poi["position"] as Vector3) < 28.0:
 				vehicle.refuel_or_recharge(1.0)
 				hud.set_station_prompt("Tank / Battery Full!")
 				return

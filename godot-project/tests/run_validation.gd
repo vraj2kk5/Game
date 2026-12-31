@@ -130,7 +130,7 @@ func validate_generated_world() -> void:
 		expansion_samples += scount
 	var total_expanded_m: float = world_builder.get_total_network_length_m()
 	print("EXPANSION_ROAD_COLLISION_SAMPLES: ", expansion_samples, " TOTAL_EXPANDED_NETWORK_M: ", total_expanded_m)
-	check(total_expanded_m >= 25000.0 and world_builder.pois.size() >= 7, "Open-world expansion network (<25km) or POIs missing.")
+	check(total_expanded_m >= 30000.0 and world_builder.pois.size() >= 10, "Open-world expansion network (<30km) or POIs missing.")
 	var connector_path := road_root.get_node_or_null("SideRoadConnector_Path") as Path3D
 	var first_junction_path := road_root.get_node_or_null("Intersection_1100_Path") as Path3D
 	var second_junction_path := road_root.get_node_or_null("Intersection_2920_Path") as Path3D
@@ -486,9 +486,10 @@ func validate_phase1_lifecycle() -> void:
 			check(lane_val > 0.0, "Left-hand traffic rule violated for opposite lane.")
 	print("PHASE4_TRAFFIC_PASS: agents=%d signals=%d" % [tm._agents.size(), tm._signal_lights.size()])
 
-	# Phase 8 GPS Navigation, Fuel & Game Modes verification
+	# Phase 8 GPS Navigation, Dijkstra Routing, Fuel & Game Modes verification
 	check(app.hud != null and app.hud.nav_map != null, "HUD GPS NavigationMap missing.")
 	app.hud.nav_map.set_waypoint(app.world.get_pois()[0]["position"], "Fuel Test")
+	check(app.hud.nav_map._active_path_world.size() >= 2, "Dijkstra road pathfinding returned empty route.")
 	app.hud.nav_map.toggle_full_map()
 	check(app.hud.nav_map.is_full_map_open(), "Full GPS map failed to toggle open.")
 	app.hud.nav_map.toggle_full_map()
@@ -497,7 +498,7 @@ func validate_phase1_lifecycle() -> void:
 	check(is_equal_approx(app.vehicle.fuel_level, 1.0), "Refuel / recharge did not restore fuel/battery level.")
 	app.hud.set_game_mode("Time Trial")
 	app.hud.set_game_mode("Free Roam")
-	print("PHASE8_GAMEPLAY_PASS: GPS map, POIs, refueling & game modes verified")
+	print("PHASE8_GAMEPLAY_PASS: Dijkstra road pathfinding (%d nodes), POIs, refueling & modes verified" % app.hud.nav_map._active_path_world.size())
 
 	# Vehicle sim stability & surface/pedal/audio check
 	app.vehicle.toggle_doors()

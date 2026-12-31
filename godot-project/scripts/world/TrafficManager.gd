@@ -18,6 +18,8 @@ var _world: WorldBuilder
 var _player: Node3D
 var _density := 0.70
 var _agents: Array[Dictionary] = []
+var _pedestrians: Array[Dictionary] = []
+var _pedestrian_mm: MultiMesh = null
 var _signal_time := 0.0
 var _signal_lights: Array[Dictionary] = []
 
@@ -27,6 +29,38 @@ func setup(world_builder: WorldBuilder, player_vehicle: Node3D) -> void:
 	if _agents.is_empty():
 		_build_traffic_signals()
 		_spawn_pool(POOL_SIZE)
+		_spawn_urban_pedestrians()
+
+func _spawn_urban_pedestrians() -> void:
+	if _world == null or _world.route == null:
+		return
+	var ped_mesh := CapsuleMesh.new()
+	ped_mesh.radius = 0.22
+	ped_mesh.height = 1.48
+	var ped_mat := StandardMaterial3D.new()
+	ped_mat.albedo_color = Color(0.84, 0.56, 0.36)
+	ped_mat.roughness = 0.75
+	ped_mesh.material = ped_mat
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 7742
+	for s in [760.0, 840.0, 920.0, 1020.0, 1180.0, 2720.0, 2860.0, 2980.0, 3120.0]:
+		for side_sign in [-1.0, 1.0]:
+			_pedestrians.append({
+				"base_d": s + rng.randf_range(-18.0, 18.0),
+				"d": s,
+				"dir": 1.0 if rng.randf() > 0.5 else -1.0,
+				"lat": side_sign * 9.8,
+				"speed": rng.randf_range(1.1, 1.65),
+			})
+	_pedestrian_mm = MultiMesh.new()
+	_pedestrian_mm.transform_format = MultiMesh.TRANSFORM_3D
+	_pedestrian_mm.mesh = ped_mesh
+	_pedestrian_mm.instance_count = _pedestrians.size()
+	var mmi := MultiMeshInstance3D.new()
+	mmi.name = "UrbanSidewalkPedestrians"
+	mmi.multimesh = _pedestrian_mm
+	mmi.visibility_range_end = 420.0
+	add_child(mmi)
 
 func set_player(player_vehicle: Node3D) -> void:
 	_player = player_vehicle
@@ -150,6 +184,7 @@ func _spawn_pool(pool_size: int) -> void:
 			"target_lane": target_lane,
 			"base_speed": base_speed,
 			"cur_speed": base_speed,
+			"stalled_time": 0.0,
 			"length": sz.z,
 			"preset": String(preset["name"]),
 		})
@@ -213,12 +248,16 @@ func _physics_process(delta: float) -> void:
 		var base_lane_mag: float = float(agent["base_lane"])
 		var desired_lane: float = (-base_lane_mag) if dir_sign > 0.0 else base_lane_mag
 
-		# 1. Check traffic signal stopping ahead at intersections
-		if sig_state != "GREEN":
-			for sig_d: float in SIGNAL_STATIONS:
-				var ahead_sig := (sig_d - d) * dir_sign
-				if ahead_sig > 4.0 and ahead_sig < 26.0:
-					desired_speed = 0.0
+		# 1. Check traffic signal stopping ahead & roundabout yield slowdowns
+		var at_signal := false
+		for sig_d: float in SIGNAL_STATIONS:
+			var dist_j := absf(sig_d - d)
+			if dist_j < 40.0:
+				desired_speed = minf(desired_speed, 9.5)
+			var ahead_sig := (sig_d - d) * dir_sign
+			if sig_state != "GREEN" and ahead_sig > 4.0 and ahead_sig < 26.0:
+				desired_speed = 0.0
+				at_signal = true
 
 		# 2. Check closest vehicle ahead in same direction & lane
 		var blocked_ahead := false
@@ -249,12 +288,20 @@ func _physics_process(delta: float) -> void:
 				desired_speed = 0.0
 				blocked_ahead = true
 
-		# 4. Smooth overtaking on 4-lane expressway
+		# 4. Smooth overtaking on 4-lane expressway & blocked traffic recovery
 		if blocked_ahead and is_highway:
 			var fast_lane: float = (-5.25) if dir_sign > 0.0 else 5.25
 			if _lane_clear(i, active_count, d, dir_sign, fast_lane, route_len, player_dist, player_pos):
 				desired_lane = fast_lane
 				desired_speed = base_spd * 1.15
+		if not at_signal and float(agent["cur_speed"]) < 0.8 and desired_speed <= 0.1:
+			agent["stalled_time"] = float(agent["stalled_time"]) + delta
+			if float(agent["stalled_time"]) > 7.0 and is_highway:
+				agent["stalled_time"] = 0.0
+				desired_lane = (-5.25 if absf(cur_lane) < 3.5 else -base_lane_mag) if dir_sign > 0.0 else (5.25 if absf(cur_lane) < 3.5 else base_lane_mag)
+				desired_speed = 8.0
+		else:
+			agent["stalled_time"] = 0.0
 		agent["target_lane"] = desired_lane
 		agent["lane"] = move_toward(cur_lane, desired_lane, delta * 1.8)
 
@@ -279,6 +326,20 @@ func _physics_process(delta: float) -> void:
 			var look_dir := tan * dir_sign
 			if look_dir.length_squared() > 0.001:
 				body.global_basis = Basis.looking_at(look_dir, Vector3.UP)
+
+	# Advance lightweight urban sidewalk pedestrians
+	if _pedestrian_mm != null and not _pedestrians.is_empty():
+		for p_i in range(_pedestrians.size()):
+			var ped := _pedestrians[p_i]
+			var pd := float(ped["d"]) + float(ped["dir"]) * float(ped["speed"]) * delta
+			if absf(pd - float(ped["base_d"])) > 28.0:
+				ped["dir"] = -float(ped["dir"])
+			ped["d"] = pd
+			var ppt := _world.route.sample_baked(clampf(pd, 10.0, route_len - 10.0), true)
+			var ptan := _world.get_forward_at(clampf(pd, 10.0, route_len - 10.0))
+			var pside := Vector3(-ptan.z, 0.0, ptan.x).normalized()
+			var ppos := ppt + pside * float(ped["lat"]) + Vector3.UP * 0.78
+			_pedestrian_mm.set_instance_transform(p_i, Transform3D(Basis.IDENTITY, ppos))
 
 func _lane_clear(self_idx: int, active_count: int, d: float, dir_sign: float, check_lane: float, route_len: float, player_dist: float, player_pos: Vector3) -> bool:
 	for j in range(active_count):
