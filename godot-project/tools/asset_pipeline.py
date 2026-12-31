@@ -6,7 +6,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 ASSET_ROOT = ROOT / "assets"
-SUPPORTED = {".glb", ".gltf", ".png", ".jpg", ".jpeg", ".ogg", ".wav"}
+SUPPORTED = {".glb", ".gltf", ".hdr", ".png", ".jpg", ".jpeg", ".ogg", ".wav"}
 
 
 def sha256(path: Path) -> str:

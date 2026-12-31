@@ -1,6 +1,6 @@
 extends CanvasLayer
 
-var vehicle: VehicleBody3D
+var vehicle
 var label: Label
 
 func bind(target: VehicleBody3D) -> void:
@@ -16,8 +16,10 @@ func _process(_delta: float) -> void:
 	if label == null:
 		return
 	var speed_text: float = vehicle.speed_kmh()
-	label.text = "APEX HORIZON  |  %0.0f km/h  |  RPM %0.0f  |  Gear %d" % [
+	var transmission_mode := "AUTO" if vehicle.automatic_transmission else "MANUAL"
+	label.text = "APEX HORIZON  |  %0.0f km/h  |  RPM %0.0f  |  Gear %d  |  %s" % [
 		speed_text,
 		vehicle.cruise_rpm,
-		vehicle.gear
+		vehicle.gear,
+		transmission_mode
 	]

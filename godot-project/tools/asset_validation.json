@@ -1,5 +1,5 @@
 {
-  "asset_count": 13,
+  "asset_count": 28,
   "assets": [
     {
       "path": "assets/environment/building-a.glb",
@@ -20,6 +20,13 @@
       "size": 99592,
       "sha256": "86a69f30f1a09461283e158514945ae5cc9d56357b0ddc83a9a3f0eecd113591",
       "extension": ".glb",
+      "valid": true
+    },
+    {
+      "path": "assets/environment/kloppenheim_06_puresky_1k.hdr",
+      "size": 1173154,
+      "sha256": "206c67e3a1b992282821cf06662bdd69bbb4915c1c4444a66338a40d6a7d4e34",
+      "extension": ".hdr",
       "valid": true
     },
     {
@@ -69,6 +76,104 @@
       "size": 5812,
       "sha256": "16d1f95c149bc727a953a473cf20bf21de9bf1a88747c4f9d2eeb4ac7d43e291",
       "extension": ".glb",
+      "valid": true
+    },
+    {
+      "path": "assets/materials/asphalt/Asphalt013_1K-JPG_Color.jpg",
+      "size": 1008744,
+      "sha256": "8b813f497e6f3f17fa0d6849d56e8fa95ffab345a4cd7955211dfc78c9aaa209",
+      "extension": ".jpg",
+      "valid": true
+    },
+    {
+      "path": "assets/materials/asphalt/Asphalt013_1K-JPG_Displacement.jpg",
+      "size": 685498,
+      "sha256": "34f7c6aed053418073f1f0d22dd0a29aac7058e9e02cd3159d23fa3adb18a74b",
+      "extension": ".jpg",
+      "valid": true
+    },
+    {
+      "path": "assets/materials/asphalt/Asphalt013_1K-JPG_NormalGL.jpg",
+      "size": 2142899,
+      "sha256": "97e6a04f6405fdd35718cf83e9f99d08411ae21bc34046796d4e89122dbdf194",
+      "extension": ".jpg",
+      "valid": true
+    },
+    {
+      "path": "assets/materials/asphalt/Asphalt013_1K-JPG_Roughness.jpg",
+      "size": 745098,
+      "sha256": "064c21f771c5a72f63a5cab849fb7135af5afa62b80183e81162dea1cb3ee4c6",
+      "extension": ".jpg",
+      "valid": true
+    },
+    {
+      "path": "assets/materials/rock/Rock030_1K-JPG_AmbientOcclusion.jpg",
+      "size": 568556,
+      "sha256": "405ab1943485560bc01cd0c6c10065195adf7ef9c554f9b24914c3311751dde6",
+      "extension": ".jpg",
+      "valid": true
+    },
+    {
+      "path": "assets/materials/rock/Rock030_1K-JPG_Color.jpg",
+      "size": 1483352,
+      "sha256": "1dca8a336518ce0adca4b5cbe2ab30819c8769388f1c15278082a99f022c615a",
+      "extension": ".jpg",
+      "valid": true
+    },
+    {
+      "path": "assets/materials/rock/Rock030_1K-JPG_Displacement.jpg",
+      "size": 348477,
+      "sha256": "7739ae7883e6f7600e2a87319e7eada73fb654241909f3da24ef301a10c5665b",
+      "extension": ".jpg",
+      "valid": true
+    },
+    {
+      "path": "assets/materials/rock/Rock030_1K-JPG_NormalGL.jpg",
+      "size": 2528233,
+      "sha256": "8fd1d22eb6c7b6e4a374196c0de791f724538b8b86eb9c7a946fec1f5834cb94",
+      "extension": ".jpg",
+      "valid": true
+    },
+    {
+      "path": "assets/materials/rock/Rock030_1K-JPG_Roughness.jpg",
+      "size": 669875,
+      "sha256": "f37850f72994458994716d084683d80611528d1685264bde3071569e8ca53489",
+      "extension": ".jpg",
+      "valid": true
+    },
+    {
+      "path": "assets/materials/terrain/Ground037_1K-JPG_AmbientOcclusion.jpg",
+      "size": 612112,
+      "sha256": "8afe189ae915888551076cb279f6282c84255e4b2bdb2c4ce8c1c891074245ef",
+      "extension": ".jpg",
+      "valid": true
+    },
+    {
+      "path": "assets/materials/terrain/Ground037_1K-JPG_Color.jpg",
+      "size": 2187764,
+      "sha256": "d92bec8a35b9cb16ec79b421ca0f572a7400286eae109beafa266629ef49a6cf",
+      "extension": ".jpg",
+      "valid": true
+    },
+    {
+      "path": "assets/materials/terrain/Ground037_1K-JPG_Displacement.jpg",
+      "size": 500481,
+      "sha256": "bc102168f5d014ce208ed5c1d9140c39513d29303e1b3436cb06c92c7780e419",
+      "extension": ".jpg",
+      "valid": true
+    },
+    {
+      "path": "assets/materials/terrain/Ground037_1K-JPG_NormalGL.jpg",
+      "size": 2474236,
+      "sha256": "ea59dbdcfa5bf2f28bdd4aa896d4e5f96c4cce5939100dcc6db4bbbcdebfe38d",
+      "extension": ".jpg",
+      "valid": true
+    },
+    {
+      "path": "assets/materials/terrain/Ground037_1K-JPG_Roughness.jpg",
+      "size": 694944,
+      "sha256": "3786b088e981aae562f06b6477972d379cffd09a5cc542ab42f9ffd94f9bcb0e",
+      "extension": ".jpg",
       "valid": true
     },
     {

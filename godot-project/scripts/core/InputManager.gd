@@ -17,9 +17,11 @@ var action_keys := {
 	"indicator_right": [KEY_E],
 	"wipers": [KEY_P],
 	"camera_next": [KEY_C],
-	"reset_vehicle": [KEY_R],
 	"pause": [KEY_ESCAPE],
 	"map": [KEY_M],
+	"reset_vehicle": [KEY_BACKSPACE],
+	"transmission_mode": [KEY_T],
+	"day_night": [KEY_Y],
 }
 
 func _ready() -> void:

@@ -48,6 +48,15 @@
 - [x] Verified the native scene with 300-frame headless startup and live GUI launch.
 - [ ] Final realistic vehicle cockpit, PBR materials, spline road and terrain remain incomplete.
 
+## Godot Visual Quality Gate — Current Implementation
+- [x] Replaced the short hand-authored road with a 4 km Curve3D/Path3D route, sampled asphalt meshes, UVs, lane markings, shoulders, collision meshes, junction spurs, and a four-lane divided section.
+- [x] Replaced the flat ground plane with a triangulated noise heightfield and matching trimesh collision; instanced roadside tree meshes and generated exposed-rock/soil surfaces.
+- [x] Downloaded and locally integrated CC0 ambientCG asphalt, soil, and rock PBR maps plus a CC0 Poly Haven daytime HDRI; added asset manifest entries and HDR validation.
+- [x] Added procedural RPM-driven engine audio, automatic/manual gear selection, smoothed throttle/steering, brake/reverse separation, reset, lights, indicators, daytime/nighttime switching, and a reflection probe.
+- [ ] A high-quality licensed vehicle and detailed production-ready cockpit have not been acquired. Existing imported car/building/tree assets remain low-detail; no visual quality-gate pass is claimed.
+- [ ] Actual GUI gameplay screenshots, sustained driving/collision tests, renderer A/B measurements, and FPS/frame-time benchmark are pending.
+- [ ] This Windows environment has an AMD Ryzen 7 4800H and NVIDIA GTX 1650; no benchmark result is claimed until the game is run and measured.
+
 ## Phase 8-9 Verification Pass (2026-12-31)
 - [x] Fixed Vitest jsdom storage setup; baseline suite restored to 10/10 passing.
 - [x] Verified remote HEAD is `2540f6cd3f36cff78041605eda4d6624e99eae41`.
