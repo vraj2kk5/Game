@@ -5,7 +5,7 @@
 - Road, highway, junction, and heightfield meshes have collision shapes; ray queries hit both the road and terrain.
 - Headless physics drive test: peak speed 21.07 m/s after four seconds of throttle; speed decreased from 21.07 to 15.80 m/s during one second of braking; wheel contact was confirmed.
 - PBR checks confirm asphalt and terrain color/normal/roughness/AO maps are assigned. Day/night environments, HDRI, and a reflection probe are present in the generated scene.
-- Godot headless world validation passes. A 300-frame main-scene run exits without script/runtime errors, but Godot prints an ObjectDB-leak warning at forced shutdown.
+- Godot headless world validation and a 300-frame main-scene run pass without script/runtime errors or shutdown warnings.
 
 These are structural and physics results, not a graphical performance benchmark. The drive test runs in Godot's headless physics runtime; it does not measure rendering, FPS, frame time, GPU memory, or utilization.
 
