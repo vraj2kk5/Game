@@ -1,0 +1,55 @@
+[gd_resource type="Resource" script_class="VehicleDefinition" load_steps=4 format=3]
+
+[ext_resource type="Script" path="res://scripts/vehicles/VehicleDefinition.gd" id="1_script"]
+[ext_resource type="PackedScene" path="res://assets/vehicles/catalog/cargo_truck_commercial.glb" id="2_exterior"]
+
+[sub_resource type="Curve" id="Curve_torque"]
+min_value = 0.5
+max_value = 1.0
+_data = [Vector2(0, 0.62), 0.0, 0.0, 0, 0, Vector2(0.28, 0.92), 0.0, 0.0, 0, 0, Vector2(0.55, 1), 0.0, 0.0, 0, 0, Vector2(0.80, 0.88), 0.0, 0.0, 0, 0, Vector2(1, 0.65), 0.0, 0.0, 0, 0]
+point_count = 5
+
+[resource]
+script = ExtResource("1_script")
+identifier = &"cargo_truck_commercial"
+display_name = "Bharati Heavy Hauler"
+exterior_scene = ExtResource("2_exterior")
+model_prefix = &"cargo_truck_commercial"
+dimensions_m = Vector3(2.36, 2.95, 7.1)
+mass_kg = 5600.0
+wheelbase_m = 4.2
+track_width_m = 1.9823999999999997
+wheel_radius_m = 0.45
+drivetrain = 1
+suspension_stiffness = 38.0
+suspension_travel_m = 0.22
+damping_compression = 0.36
+damping_relaxation = 0.52
+tire_friction_slip = 1.28
+service_brake_force = 151.2
+handbrake_force = 179.2
+rolling_resistance = 0.02
+drag_coefficient = 0.65
+frontal_area_m2 = 5.92
+engine_idle_rpm = 620.0
+engine_redline_rpm = 3200.0
+peak_torque_nm = 1150.0
+forward_gear_ratios = PackedFloat32Array(5.2, 3.15, 2.02, 1.38, 1.0, 0.78)
+reverse_gear_ratio = 4.2
+final_drive_ratio = 3.73
+drivetrain_efficiency = 0.88
+torque_curve = SubResource("Curve_torque")
+automatic_transmission = true
+manual_transmission_available = true
+driver_eye_position = Vector3(-0.566, 2.274, -2.418)
+steering_node_suffix = &"steering"
+steering_axis = Vector3(0, 1, 0)
+steering_turns_lock_to_lock = 3.2
+speed_needle_suffix = &"needle.speed"
+needle_axis = Vector3(0, 1, 0)
+speedometer_max_kmh = 160.0
+interior_node_suffix = &"body"
+engine_cylinders = 6
+electric_motor = false
+engine_audio_frequency_scale = 0.62
+customizable_material_slots = PackedStringArray("cargo_truck_commercial.paint")

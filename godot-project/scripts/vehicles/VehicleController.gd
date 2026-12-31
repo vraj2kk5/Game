@@ -34,6 +34,8 @@ var _steering_wheel_node: Node3D
 var _steering_wheel_base := Basis.IDENTITY
 var _speed_needle_node: Node3D
 var _speed_needle_base := Basis.IDENTITY
+var _rpm_needle_node: Node3D
+var _rpm_needle_base := Basis.IDENTITY
 var _fuel_needle_node: Node3D
 var _fuel_needle_base := Basis.IDENTITY
 var _temp_needle_node: Node3D
@@ -42,6 +44,14 @@ var _door_left_node: Node3D
 var _door_left_base := Basis.IDENTITY
 var _door_right_node: Node3D
 var _door_right_base := Basis.IDENTITY
+var _hood_node: Node3D
+var _hood_base := Basis.IDENTITY
+var _trunk_node: Node3D
+var _trunk_base := Basis.IDENTITY
+var _throttle_pedal_node: Node3D
+var _throttle_pedal_base := Basis.IDENTITY
+var _brake_pedal_node: Node3D
+var _brake_pedal_base := Basis.IDENTITY
 var _light_materials: Dictionary = {}
 var _wiper_pivots: Array[Node3D] = []
 var fuel_level := 0.92
@@ -50,9 +60,13 @@ var odometer_km := 0.0
 var trip_km := 0.0
 var abs_active := false
 var tcs_active := false
+var esc_active := false
 var wipers_on := false
 var doors_open := false
 var ownership_enabled := true
+var current_surface_type := 0 # 0=Asphalt, 1=Gravel, 2=Grass
+var _brake_input_live := 0.0
+var _skid_intensity := 0.0
 var _wiper_phase := 0.0
 var _door_anim := 0.0
 var _camera_anchors: Dictionary = {}
@@ -89,10 +103,15 @@ func cleanup() -> void:
 	model = null
 	_steering_wheel_node = null
 	_speed_needle_node = null
+	_rpm_needle_node = null
 	_fuel_needle_node = null
 	_temp_needle_node = null
 	_door_left_node = null
 	_door_right_node = null
+	_hood_node = null
+	_trunk_node = null
+	_throttle_pedal_node = null
+	_brake_pedal_node = null
 	_light_materials.clear()
 	for wp in _wiper_pivots:
 		if wp != null and is_instance_valid(wp):
@@ -275,6 +294,21 @@ func _resolve_animated_model_nodes() -> void:
 	_door_right_node = _find_model_node(String(definition.model_prefix) + ".door.right")
 	if _door_right_node != null:
 		_door_right_base = _door_right_node.basis
+	_rpm_needle_node = _find_model_node(String(definition.model_prefix) + ".needle.rpm")
+	if _rpm_needle_node != null:
+		_rpm_needle_base = _rpm_needle_node.basis
+	_hood_node = _find_model_node(String(definition.model_prefix) + ".hood")
+	if _hood_node != null:
+		_hood_base = _hood_node.basis
+	_trunk_node = _find_model_node(String(definition.model_prefix) + ".trunk")
+	if _trunk_node != null:
+		_trunk_base = _trunk_node.basis
+	_throttle_pedal_node = _find_model_node(String(definition.model_prefix) + ".pedal.throttle")
+	if _throttle_pedal_node != null:
+		_throttle_pedal_base = _throttle_pedal_node.basis
+	_brake_pedal_node = _find_model_node(String(definition.model_prefix) + ".pedal.brake")
+	if _brake_pedal_node != null:
+		_brake_pedal_base = _brake_pedal_node.basis
 	_build_windshield_wipers()
 
 func _build_windshield_wipers() -> void:
@@ -350,6 +384,14 @@ func speed_kmh() -> float:
 
 func is_road_wet() -> bool:
 	return _surface_wetness > 0.0
+
+func get_surface_name() -> String:
+	match current_surface_type:
+		1:
+			return "GRAVEL"
+		2:
+			return "GRASS"
+	return "ASPHALT"
 
 func get_transmission_mode() -> String:
 	return "AUTO" if automatic_transmission else "MANUAL"
@@ -462,7 +504,9 @@ func _physics_process(delta: float) -> void:
 		else:
 			_is_reversing = false
 	var handbrake := handbrake_input
+	_brake_input_live = braking
 	var wet_grip := lerpf(1.0, definition.wet_grip_multiplier, _surface_wetness)
+	_detect_road_surface(wet_grip)
 	brake = braking * definition.service_brake_force * wet_grip * _brake_multiplier
 	for wheel in _vehicle_wheels:
 		var rear_handbrake := handbrake * definition.handbrake_force * wet_grip * _brake_multiplier if not wheel.use_as_steering else 0.0
@@ -476,8 +520,64 @@ func _physics_process(delta: float) -> void:
 		engine_force = _calculate_engine_force(reverse_input, true) if reverse_input > 0.0 else 0.0
 	else:
 		engine_force = _calculate_engine_force(_throttle * (1.0 - _clutch_input), false)
+	_apply_driving_assists(braking, handbrake)
 	_apply_road_loads()
 	_update_vehicle_lights(delta, braking)
+
+func _detect_road_surface(wet_grip: float) -> void:
+	var gravel_hits := 0
+	var grass_hits := 0
+	var contacts := 0
+	for wheel in _vehicle_wheels:
+		if not is_instance_valid(wheel) or not wheel.is_in_contact():
+			continue
+		contacts += 1
+		var body := wheel.get_contact_body()
+		if body == null:
+			continue
+		var bn := String(body.name)
+		if "Terrain" in bn or "Grass" in bn:
+			grass_hits += 1
+		elif "Shoulder" in bn:
+			gravel_hits += 1
+	if grass_hits > contacts / 2 and contacts > 0:
+		current_surface_type = 2
+	elif gravel_hits > contacts / 2 and contacts > 0:
+		current_surface_type = 1
+	else:
+		current_surface_type = 0
+	var surf_mult := 0.60 if current_surface_type == 2 else (0.78 if current_surface_type == 1 else 1.0)
+	for wheel in _vehicle_wheels:
+		if is_instance_valid(wheel):
+			wheel.wheel_friction_slip = definition.tire_friction_slip * wet_grip * _grip_multiplier * surf_mult
+
+func _apply_driving_assists(braking: float, handbrake: float) -> void:
+	abs_active = false
+	tcs_active = false
+	esc_active = false
+	var min_skid := 1.0
+	for wheel in _vehicle_wheels:
+		if is_instance_valid(wheel) and wheel.is_in_contact():
+			min_skid = minf(min_skid, wheel.get_skidinfo())
+	var raw_slip := clampf((0.88 - min_skid) * 2.2, 0.0, 1.0)
+	if handbrake > 0.25 and speed_mps() > 3.0:
+		raw_slip = maxf(raw_slip, 0.75)
+	_skid_intensity = move_toward(_skid_intensity, raw_slip, 0.25)
+
+	if driving_profile == DrivingProfile.HARDCORE:
+		return
+	# TCS: trim wheel spin under hard acceleration on slippery gravel/wet
+	if _throttle > 0.45 and min_skid < 0.72 and speed_mps() > 1.5 and engine_force != 0.0:
+		tcs_active = true
+		engine_force *= 0.72 if driving_profile == DrivingProfile.ARCADE else 0.85
+	# ABS: flag active modulation under heavy slip braking
+	if braking > 0.40 and min_skid < 0.55 and speed_mps() > 5.0:
+		abs_active = true
+	# ESC: subtle counter-yaw damping when sliding sideways
+	if absf(angular_velocity.y) > 1.25 and speed_mps() > 12.0:
+		esc_active = true
+		var yaw_damp := -angular_velocity.y * mass * (0.42 if driving_profile == DrivingProfile.ARCADE else 0.22)
+		apply_torque(Vector3(0.0, yaw_damp, 0.0))
 
 func _calculate_engine_force(throttle: float, reversing: bool) -> float:
 	if definition == null or not ignition_on or throttle <= 0.0:
@@ -526,7 +626,8 @@ func _apply_road_loads() -> void:
 		return
 	var air_density := 1.225
 	var aerodynamic_force := 0.5 * air_density * definition.drag_coefficient * definition.frontal_area_m2 * speed * speed
-	var rolling_force := definition.rolling_resistance * mass * 9.81
+	var extra_surf_drag := 0.045 if current_surface_type == 2 else (0.018 if current_surface_type == 1 else 0.0)
+	var rolling_force := (definition.rolling_resistance + extra_surf_drag) * mass * 9.81
 	apply_central_force(-horizontal_velocity.normalized() * (aerodynamic_force + rolling_force))
 
 func _process(_delta: float) -> void:
@@ -541,6 +642,8 @@ func _process(_delta: float) -> void:
 	var target_temp := 90.0 + _throttle * 7.0 if ignition_on else 35.0
 	engine_temp_c = move_toward(engine_temp_c, target_temp, _delta * 2.5)
 	_update_visual_animation(_delta)
+	if _audio_controller != null and _audio_controller.has_method("set_surface_and_skid"):
+		_audio_controller.set_surface_and_skid(current_surface_type, _skid_intensity)
 	_audio_controller.set_vehicle_state(
 		cruise_rpm,
 		_throttle,
@@ -572,6 +675,9 @@ func _update_visual_animation(delta: float) -> void:
 		var needle_fraction := clampf(speed_kmh() / definition.speedometer_max_kmh, 0.0, 1.0)
 		var sweep := deg_to_rad(-270.0) * needle_fraction
 		_speed_needle_node.basis = _speed_needle_base * Basis(definition.needle_axis.normalized(), sweep)
+	if _rpm_needle_node != null:
+		var rpm_frac := clampf(cruise_rpm / maxf(definition.engine_redline_rpm, 1.0), 0.0, 1.0)
+		_rpm_needle_node.basis = _rpm_needle_base * Basis(definition.needle_axis.normalized(), deg_to_rad(-240.0) * rpm_frac)
 	if _fuel_needle_node != null:
 		var fuel_sweep := deg_to_rad(-90.0) * clampf(fuel_level, 0.0, 1.0)
 		_fuel_needle_node.basis = _fuel_needle_base * Basis(definition.needle_axis.normalized(), fuel_sweep)
@@ -579,6 +685,10 @@ func _update_visual_animation(delta: float) -> void:
 		var temp_frac := clampf((engine_temp_c - 40.0) / 80.0, 0.0, 1.0)
 		var temp_sweep := deg_to_rad(-90.0) * temp_frac
 		_temp_needle_node.basis = _temp_needle_base * Basis(definition.needle_axis.normalized(), temp_sweep)
+	if _throttle_pedal_node != null:
+		_throttle_pedal_node.basis = _throttle_pedal_base * Basis(Vector3.RIGHT, deg_to_rad(-18.0 * _throttle))
+	if _brake_pedal_node != null:
+		_brake_pedal_node.basis = _brake_pedal_base * Basis(Vector3.RIGHT, deg_to_rad(-18.0 * _brake_input_live))
 	if wipers_on or _surface_wetness > 0.35:
 		_wiper_phase += delta * (4.8 if _surface_wetness > 0.7 else 3.2)
 		var wiper_ang := sin(_wiper_phase) * 0.42
@@ -594,6 +704,10 @@ func _update_visual_animation(delta: float) -> void:
 		_door_left_node.basis = _door_left_base * Basis(Vector3.UP, deg_to_rad(-55.0 * _door_anim))
 	if _door_right_node != null:
 		_door_right_node.basis = _door_right_base * Basis(Vector3.UP, deg_to_rad(55.0 * _door_anim))
+	if _hood_node != null:
+		_hood_node.basis = _hood_base * Basis(Vector3.RIGHT, deg_to_rad(44.0 * _door_anim))
+	if _trunk_node != null:
+		_trunk_node.basis = _trunk_base * Basis(Vector3.RIGHT, deg_to_rad(-48.0 * _door_anim))
 
 func _update_vehicle_lights(delta: float, brake_input: float) -> void:
 	_indicator_time += delta

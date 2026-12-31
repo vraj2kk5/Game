@@ -500,6 +500,21 @@ func _build_settings_tab(parent: Control) -> void:
 	)
 	box.add_child(fov_sl)
 
+	var vol_lbl := Label.new()
+	vol_lbl.text = "Master Audio Volume: 80%"
+	box.add_child(vol_lbl)
+	var vol_sl := HSlider.new()
+	vol_sl.min_value = 0.0
+	vol_sl.max_value = 100.0
+	vol_sl.step = 5.0
+	vol_sl.value = 80.0
+	vol_sl.value_changed.connect(func(v: float) -> void:
+		vol_lbl.text = "Master Audio Volume: %d%%" % int(v)
+		_settings_state["volume_pct"] = v
+		graphics_changed.emit(_settings_state.duplicate())
+	)
+	box.add_child(vol_sl)
+
 	_profile_btn = Button.new()
 	_profile_btn.text = "Driving Profile: SIMULATION"
 	_profile_btn.pressed.connect(func() -> void:

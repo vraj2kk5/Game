@@ -9,7 +9,7 @@ RES_DIR = r"C:\Users\Asus\OneDrive\Desktop\Game\godot-project\resources\vehicles
 os.makedirs(GLB_DIR, exist_ok=True)
 os.makedirs(RES_DIR, exist_ok=True)
 
-# 27 genuinely distinct original vehicles (combined with 3 existing CC0 vehicles = 30 total)
+# 30 Blender-generated distinct vehicles + 3 existing CC0 GLBs = 33 total distinct vehicles
 CATALOG = [
     # Hatchbacks (4)
     {"id": "breeze_hatch_gl", "name": "Breeze City Hatch", "cat": "hatchback", "dims": (1.74, 1.50, 3.68), "wb": 2.42, "wr": 0.30, "mass": 960.0, "drive": 0, "torque": 135.0, "idle": 820.0, "red": 6200.0, "gears": [3.55, 2.05, 1.38, 0.98, 0.78], "ev": False, "cyl": 3, "grip": 1.32, "color": (0.14, 0.44, 0.78), "freq": 1.15},
@@ -53,6 +53,11 @@ CATALOG = [
     {"id": "stratos_v10", "name": "Vajra V10 Supercar", "cat": "supercar", "dims": (2.04, 1.18, 4.46), "wb": 2.66, "wr": 0.35, "mass": 1390.0, "drive": 2, "torque": 640.0, "idle": 980.0, "red": 8600.0, "gears": [3.35, 2.16, 1.52, 1.12, 0.88, 0.71], "ev": False, "cyl": 10, "grip": 1.72, "color": (0.92, 0.42, 0.04), "freq": 1.18},
     {"id": "valkyrie_track_r", "name": "Rudra V12 Track R", "cat": "supercar", "dims": (2.06, 1.15, 4.62), "wb": 2.74, "wr": 0.36, "mass": 1320.0, "drive": 1, "torque": 720.0, "idle": 1050.0, "red": 9000.0, "gears": [3.30, 2.14, 1.50, 1.10, 0.86, 0.69], "ev": False, "cyl": 12, "grip": 1.78, "color": (0.06, 0.46, 0.24), "freq": 1.24},
     {"id": "hyperion_ev_x", "name": "Hyperion Tri-Motor EV", "cat": "supercar", "dims": (2.04, 1.22, 4.58), "wb": 2.76, "wr": 0.36, "mass": 1760.0, "drive": 2, "torque": 820.0, "idle": 0.0, "red": 18000.0, "gears": [8.2], "ev": True, "cyl": 0, "grip": 1.74, "color": (0.16, 0.56, 0.88), "freq": 1.0},
+
+    # Commercial Vehicles (3)
+    {"id": "delivery_van_commercial", "name": "Vahan Express Van", "cat": "commercial_van", "dims": (2.02, 2.28, 5.15), "wb": 3.10, "wr": 0.36, "mass": 2350.0, "drive": 1, "torque": 420.0, "idle": 700.0, "red": 4400.0, "gears": [4.25, 2.48, 1.58, 1.08, 0.84], "ev": False, "cyl": 4, "grip": 1.32, "color": (0.86, 0.88, 0.90), "freq": 0.74},
+    {"id": "cargo_truck_commercial", "name": "Bharati Heavy Hauler", "cat": "commercial_truck", "dims": (2.36, 2.95, 7.10), "wb": 4.20, "wr": 0.45, "mass": 5600.0, "drive": 1, "torque": 1150.0, "idle": 620.0, "red": 3200.0, "gears": [5.20, 3.15, 2.02, 1.38, 1.00, 0.78], "ev": False, "cyl": 6, "grip": 1.28, "color": (0.14, 0.34, 0.62), "freq": 0.62},
+    {"id": "city_bus_commercial", "name": "MetroLink City Coach", "cat": "commercial_bus", "dims": (2.42, 3.05, 8.60), "wb": 5.10, "wr": 0.46, "mass": 7200.0, "drive": 1, "torque": 1350.0, "idle": 600.0, "red": 3000.0, "gears": [5.40, 3.25, 2.08, 1.42, 1.02, 0.80], "ev": False, "cyl": 6, "grip": 1.26, "color": (0.78, 0.12, 0.12), "freq": 0.58},
 ]
 
 
@@ -118,46 +123,47 @@ def build_vehicle(spec):
     wr = spec["wr"]
     cat = spec["cat"]
     col = spec["color"]
+    is_comm = cat.startswith("commercial")
 
     paint = make_mat(f"{prefix}.paint", col, roughness=0.22, metallic=0.35)
-    interior_mat = make_mat(f"{prefix}.interior", (0.20, 0.21, 0.23), roughness=0.75)
-    seat_mat = make_mat(f"{prefix}.seat", (0.64, 0.56, 0.46), roughness=0.78)
-    glass = make_mat(f"{prefix}.glass", (0.65, 0.78, 0.86), roughness=0.06, metallic=0.15)
-    dark_trim = make_mat(f"{prefix}.plastic", (0.10, 0.11, 0.12), roughness=0.65)
-    chrome = make_mat(f"{prefix}.chrome", (0.86, 0.88, 0.90), roughness=0.10, metallic=0.95)
+    interior_mat = make_mat(f"{prefix}.interior", (0.18, 0.19, 0.21), roughness=0.72)
+    seat_mat = make_mat(f"{prefix}.seat", (0.64, 0.56, 0.46), roughness=0.76)
+    glass = make_mat(f"{prefix}.glass", (0.72, 0.84, 0.92), roughness=0.06, metallic=0.15)
+    dark_trim = make_mat(f"{prefix}.plastic", (0.09, 0.10, 0.11), roughness=0.62)
+    chrome = make_mat(f"{prefix}.chrome", (0.86, 0.88, 0.90), roughness=0.08, metallic=0.96)
     tire = make_mat(f"{prefix}.rubber", (0.06, 0.06, 0.07), roughness=0.88)
-    alloy = make_mat(f"{prefix}.alloy", (0.78, 0.80, 0.84), roughness=0.22, metallic=0.88)
+    alloy = make_mat(f"{prefix}.alloy", (0.78, 0.80, 0.84), roughness=0.20, metallic=0.88)
     hl_mat = make_mat(f"{prefix}.light.headlamp.left", (0.98, 0.96, 0.88), roughness=0.15)
-    tl_mat = make_mat(f"{prefix}.light.tail.left", (0.72, 0.06, 0.04), roughness=0.2)
+    tl_mat = make_mat(f"{prefix}.light.tail.left", (0.76, 0.06, 0.04), roughness=0.2)
     rev_mat = make_mat(f"{prefix}.light.reverse.left", (0.92, 0.94, 0.96), roughness=0.2)
-    dial_mat = make_mat(f"{prefix}.dial", (0.08, 0.09, 0.11), roughness=0.3, emission=(0.75, 0.88, 0.96), emission_strength=0.45)
-    needle_mat = make_mat(f"{prefix}.needle", (0.96, 0.36, 0.08), roughness=0.3, emission=(0.96, 0.36, 0.08), emission_strength=0.8)
+    dial_mat = make_mat(f"{prefix}.dial", (0.07, 0.09, 0.12), roughness=0.28, emission=(0.70, 0.88, 0.98), emission_strength=0.55)
+    needle_mat = make_mat(f"{prefix}.needle", (0.98, 0.36, 0.06), roughness=0.25, emission=(0.98, 0.36, 0.06), emission_strength=0.9)
+    caliper_mat = make_mat(f"{prefix}.caliper", (0.82, 0.10, 0.08) if cat in ("sports", "supercar") else (0.78, 0.62, 0.10), roughness=0.35, metallic=0.4)
+    disc_mat = make_mat(f"{prefix}.disc", (0.58, 0.60, 0.62), roughness=0.32, metallic=0.85)
+    turn_l_mat = make_mat(f"{prefix}.light.turn.rear.left", (0.92, 0.44, 0.04), roughness=0.2)
+    turn_r_mat = make_mat(f"{prefix}.light.turn.rear.right", (0.92, 0.44, 0.04), roughness=0.2)
 
-    mats = [paint, interior_mat, seat_mat, glass, dark_trim, chrome, tire, alloy, hl_mat, tl_mat, rev_mat, dial_mat, needle_mat]
+    mats = [paint, interior_mat, seat_mat, glass, dark_trim, chrome, tire, alloy, hl_mat, tl_mat, rev_mat, dial_mat, needle_mat, caliper_mat, disc_mat, turn_l_mat, turn_r_mat]
 
-    # Root empty matching prefix
     root = bpy.data.objects.new(prefix, None)
     bpy.context.collection.objects.link(root)
 
-    # Coordinate frame: Blender -Y is Godot -Z (FORWARD), Blender +Z is Godot +Y (UP)
-    ground_clear = wr * 0.62 if cat not in ("offroad", "pickup") else wr * 0.78
-    belt_z = ground_clear + (h - ground_clear) * 0.48
+    ground_clear = wr * 0.62 if cat not in ("offroad", "pickup", "commercial_truck") else wr * 0.78
+    belt_z = ground_clear + (h - ground_clear) * (0.48 if not is_comm else 0.42)
     cabin_top_z = ground_clear + h * 0.88
 
     bm = bmesh.new()
-    # Lower sculpted chassis tub + bumpers + rocker skirts
+    # Chassis & bumpers + side rockers
     add_box(bm, (w * 0.94, l * 0.94, belt_z - ground_clear), (0.0, 0.0, ground_clear + (belt_z - ground_clear) * 0.5), 0)
-    add_box(bm, (w * 0.97, 0.20, 0.24), (0.0, -l * 0.48, ground_clear + 0.14), 4)
-    add_box(bm, (w * 0.97, 0.20, 0.24), (0.0, l * 0.48, ground_clear + 0.14), 4)
-    add_box(bm, (w * 0.96, l * 0.62, 0.12), (0.0, 0.0, ground_clear + 0.04), 4)
+    add_box(bm, (w * 0.98, 0.22, 0.26), (0.0, -l * 0.48, ground_clear + 0.15), 4)
+    add_box(bm, (w * 0.98, 0.22, 0.26), (0.0, l * 0.48, ground_clear + 0.15), 4)
+    add_box(bm, (w * 0.96, l * 0.66, 0.12), (0.0, 0.0, ground_clear + 0.04), 4)
 
-    # Sloped Hood + Grille
-    hood_y = -l * 0.32
-    add_box(bm, (w * 0.88, l * 0.32, 0.16), (0.0, hood_y, belt_z + 0.02), 0, (0.08 if cat != "supercar" else 0.18, 0.0, 0.0))
-    add_box(bm, (w * 0.54, 0.06, 0.22), (0.0, -l * 0.475, ground_clear + 0.30), 4)
-    add_box(bm, (w * 0.58, 0.04, 0.04), (0.0, -l * 0.48, ground_clear + 0.36), 5)
+    # Grille & Chrome Accent Bar
+    add_box(bm, (w * 0.56, 0.06, 0.24), (0.0, -l * 0.475, ground_clear + 0.30), 4)
+    add_box(bm, (w * 0.60, 0.04, 0.04), (0.0, -l * 0.48, ground_clear + 0.37), 5)
 
-    # Distinct greenhouse / cabin proportions per category (hollow pillars + roof + clear glass!)
+    # Distinct greenhouse / cabin proportions per category
     gh_y0 = 0.04
     gh_len = l * 0.44
     gh_w = w * 0.82
@@ -176,22 +182,32 @@ def build_vehicle(spec):
         gh_y0 = 0.02
         gh_len = l * 0.40
         gh_w = w * 0.78
+    elif cat == "commercial_van":
+        gh_y0 = -l * 0.08
+        gh_len = l * 0.78
+        gh_w = w * 0.90
+    elif cat == "commercial_truck":
+        gh_y0 = -l * 0.30
+        gh_len = l * 0.26
+        gh_w = w * 0.90
+    elif cat == "commercial_bus":
+        gh_y0 = 0.0
+        gh_len = l * 0.92
+        gh_w = w * 0.94
 
     gh_h = cabin_top_z - belt_z
-    # Roof panel + 4 corner pillars (hollow interior!)
-    add_box(bm, (gh_w, gh_len * 0.92, 0.08), (0.0, gh_y0, cabin_top_z - 0.04), 0)
-    for px in (-gh_w * 0.46, gh_w * 0.46):
-        add_box(bm, (0.07, 0.09, gh_h), (px, gh_y0 - gh_len * 0.45, belt_z + gh_h * 0.5), 4, (0.28, 0.0, 0.0))
-        add_box(bm, (0.08, 0.10, gh_h), (px, gh_y0 + gh_len * 0.45, belt_z + gh_h * 0.5), 0, (-0.18, 0.0, 0.0))
-    # Transparent windshield + rear glass + side windows
-    add_box(bm, (gh_w * 0.92, 0.02, gh_h * 0.88), (0.0, gh_y0 - gh_len * 0.46, belt_z + gh_h * 0.48), 3, (0.28, 0.0, 0.0))
-    add_box(bm, (gh_w * 0.90, 0.02, gh_h * 0.84), (0.0, gh_y0 + gh_len * 0.46, belt_z + gh_h * 0.48), 3, (-0.18, 0.0, 0.0))
+    add_box(bm, (gh_w, gh_len * 0.94, 0.08), (0.0, gh_y0, cabin_top_z - 0.04), 0)
+    for px in (-gh_w * 0.47, gh_w * 0.47):
+        tilt_f = 0.10 if is_comm else 0.28
+        add_box(bm, (0.07, 0.09, gh_h), (px, gh_y0 - gh_len * 0.46, belt_z + gh_h * 0.5), 4, (tilt_f, 0.0, 0.0))
+        add_box(bm, (0.08, 0.10, gh_h), (px, gh_y0 + gh_len * 0.46, belt_z + gh_h * 0.5), 0, (-0.14 if not is_comm else 0.0, 0.0, 0.0))
+    # Clear Windshield + Rear & Side Windows
+    add_box(bm, (gh_w * 0.92, 0.02, gh_h * 0.88), (0.0, gh_y0 - gh_len * 0.47, belt_z + gh_h * 0.48), 3, (0.10 if is_comm else 0.28, 0.0, 0.0))
+    add_box(bm, (gh_w * 0.90, 0.02, gh_h * 0.84), (0.0, gh_y0 + gh_len * 0.47, belt_z + gh_h * 0.48), 3, (-0.14 if not is_comm else 0.0, 0.0, 0.0))
     for sx in (-gh_w * 0.49, gh_w * 0.49):
-        add_box(bm, (0.02, gh_len * 0.78, gh_h * 0.82), (sx, gh_y0, belt_z + gh_h * 0.48), 3)
+        add_box(bm, (0.02, gh_len * 0.80, gh_h * 0.82), (sx, gh_y0, belt_z + gh_h * 0.48), 3)
 
-    if cat in ("sedan", "luxury", "hybrid"):
-        add_box(bm, (w * 0.86, l * 0.20, 0.14), (0.0, l * 0.36, belt_z - 0.02), 0)
-    elif cat in ("compact_suv", "suv_full", "offroad"):
+    if cat in ("compact_suv", "suv_full", "offroad"):
         for rx in (-w * 0.34, w * 0.34):
             add_box(bm, (0.07, l * 0.42, 0.08), (rx, gh_y0, cabin_top_z + 0.05), 5)
         if cat == "offroad":
@@ -201,52 +217,94 @@ def build_vehicle(spec):
         add_box(bm, (0.12, l * 0.34, 0.44), (w * 0.42, l * 0.30, belt_z + 0.18), 0)
         add_box(bm, (w * 0.86, 0.12, 0.44), (0.0, l * 0.46, belt_z + 0.18), 0)
         add_box(bm, (w * 0.82, l * 0.32, 0.06), (0.0, l * 0.30, belt_z - 0.04), 4)
+    elif cat == "commercial_truck":
+        add_box(bm, (w * 0.96, l * 0.62, h * 0.62), (0.0, l * 0.16, belt_z + h * 0.28), 2)
+    elif cat == "commercial_van":
+        add_box(bm, (w * 0.92, l * 0.42, gh_h * 0.96), (0.0, l * 0.26, belt_z + gh_h * 0.48), 0)
     elif cat in ("sports", "supercar"):
         add_box(bm, (w * 0.86, 0.24, 0.05), (0.0, l * 0.43, belt_z + 0.24), 4)
         for sx in (-w * 0.26, w * 0.26):
             add_box(bm, (0.05, 0.12, 0.22), (sx, l * 0.43, belt_z + 0.12), 4)
 
-    # Interior Dashboard, Seats & Windscreen Mirror Housing
+    # Interior Dashboard, Illuminated Binnacle, Center Console, Shifter & Door Panels
     eye_y_godot = ground_clear + (h - ground_clear) * 0.74
-    dash_y_bl = -l * 0.14
-    add_box(bm, (w * 0.76, 0.32, 0.24), (0.0, dash_y_bl, eye_y_godot - 0.32), 1)
-    add_box(bm, (0.44, 0.08, 0.18), (-0.36, dash_y_bl - 0.04, eye_y_godot - 0.18), 11)
-    add_box(bm, (0.44, 0.50, 0.16), (-0.36, 0.16, ground_clear + 0.22), 2)
-    add_box(bm, (0.44, 0.50, 0.16), (0.36, 0.16, ground_clear + 0.22), 2)
-    add_box(bm, (0.42, 0.14, 0.58), (-0.36, 0.38, ground_clear + 0.54), 2)
-    add_box(bm, (0.42, 0.14, 0.58), (0.36, 0.38, ground_clear + 0.54), 2)
+    dash_y_bl = gh_y0 - gh_len * 0.34
+    driver_x = -0.36 if not is_comm else -w * 0.24
+    add_box(bm, (w * 0.78, 0.32, 0.24), (0.0, dash_y_bl, eye_y_godot - 0.32), 1)
+    add_box(bm, (0.50, 0.08, 0.18), (driver_x, dash_y_bl - 0.04, eye_y_godot - 0.18), 11)
+    # Center console + shifter + passenger infotainment screen
+    add_box(bm, (0.24, 0.72, 0.22), (0.0, dash_y_bl + 0.38, ground_clear + 0.32), 1)
+    add_cylinder(bm, 0.015, 0.028, 0.22, 8, (0.0, dash_y_bl + 0.32, ground_clear + 0.50), 5, (0.12, 0.0, 0.0))
+    # Seats (Driver & Front Passenger)
+    add_box(bm, (0.46, 0.50, 0.16), (driver_x, dash_y_bl + 0.46, ground_clear + 0.24), 2)
+    add_box(bm, (0.46, 0.50, 0.16), (-driver_x, dash_y_bl + 0.46, ground_clear + 0.24), 2)
+    add_box(bm, (0.44, 0.14, 0.58), (driver_x, dash_y_bl + 0.68, ground_clear + 0.56), 2)
+    add_box(bm, (0.44, 0.14, 0.58), (-driver_x, dash_y_bl + 0.68, ground_clear + 0.56), 2)
+    # Rear-view mirror frame
     add_box(bm, (0.18, 0.05, 0.06), (0.0, dash_y_bl - 0.08, eye_y_godot + 0.06), 4)
 
-    # Exterior Lights + Twin Wing Mirrors + Exhausts
-    for lx in (-w * 0.35, w * 0.35):
+    # Exterior Lights + Side-View Mirrors with Reflective Chrome Faces + Exhausts
+    for lx, t_mat in ((-w * 0.35, 15), (w * 0.35, 16)):
         add_box(bm, (0.26, 0.08, 0.13), (lx, -l * 0.47, belt_z - 0.08), 8)
         add_box(bm, (0.28, 0.08, 0.12), (lx, l * 0.47, belt_z - 0.05), 9)
-        add_box(bm, (0.10, 0.08, 0.06), (lx * 0.85, l * 0.47, belt_z - 0.14), 10)
-        add_box(bm, (0.14, 0.10, 0.09), (lx * 1.42, dash_y_bl + 0.06, belt_z + 0.10), 0)
+        add_box(bm, (0.12, 0.08, 0.08), (lx * 1.12, l * 0.47, belt_z - 0.05), t_mat)
+        add_box(bm, (0.10, 0.08, 0.06), (lx * 0.80, l * 0.47, belt_z - 0.14), 10)
+        # Side mirrors with chrome reflective back plate facing driver
+        add_box(bm, (0.15, 0.10, 0.10), (lx * 1.46, dash_y_bl + 0.04, belt_z + 0.10), 0)
+        add_box(bm, (0.13, 0.02, 0.08), (lx * 1.46, dash_y_bl + 0.095, belt_z + 0.10), 5)
     if not spec["ev"]:
         add_cylinder(bm, 0.045, 0.045, 0.18, 8, (-w * 0.24, l * 0.48, ground_clear + 0.08), 5, (math.pi * 0.5, 0.0, 0.0))
 
+    # Static Brake Disc + Caliper Assembly behind wheel wells (so rotation shows stationary calipers!)
+    track = w * 0.84
+    ax_front_y = -wb * 0.5
+    ax_rear_y = wb * 0.5
+    for wx in (-track * 0.47, track * 0.47):
+        for wy in (ax_front_y, ax_rear_y):
+            add_box(bm, (0.06, 0.08, wr * 0.45), (wx, wy + wr * 0.28, wr), 13)
+
     make_mesh_object(f"{prefix}.body", bm, mats, (0.0, 0.0, 0.0), root)
 
-    # Animated Steering Wheel Node
+    # Openable Left & Right Front Doors (pivoted cleanly at front A-pillar)
+    for dside, dname in ((-1.0, "left"), (1.0, "right")):
+        dbm = bmesh.new()
+        add_box(dbm, (0.08, gh_len * 0.54, (belt_z - ground_clear) * 0.85), (0.0, gh_len * 0.27, 0.0), 0)
+        add_box(dbm, (0.09, 0.16, 0.05), (dside * 0.03, gh_len * 0.45, 0.08), 5)
+        add_box(dbm, (0.04, gh_len * 0.48, (belt_z - ground_clear) * 0.65), (-dside * 0.04, gh_len * 0.27, 0.0), 1)
+        make_mesh_object(f"{prefix}.door.{dname}", dbm, mats, (dside * w * 0.47, dash_y_bl + 0.04, ground_clear + (belt_z - ground_clear) * 0.52), root)
+
+    # Openable Hood (Bonnet) & Trunk (Boot) where practical
+    if not is_comm:
+        hbm = bmesh.new()
+        hood_len = l * 0.30
+        add_box(hbm, (w * 0.84, hood_len, 0.06), (0.0, -hood_len * 0.5, 0.0), 0)
+        make_mesh_object(f"{prefix}.hood", hbm, mats, (0.0, dash_y_bl - 0.16, belt_z + 0.02), root)
+        if cat in ("sedan", "luxury", "hybrid", "sports", "supercar"):
+            tbm = bmesh.new()
+            trunk_len = l * 0.20
+            add_box(tbm, (w * 0.82, trunk_len, 0.06), (0.0, trunk_len * 0.5, 0.0), 0)
+            make_mesh_object(f"{prefix}.trunk", tbm, mats, (0.0, l * 0.26, belt_z + 0.02), root)
+
+    # Animated Cockpit Controls: Steering, Speed Needle, RPM Needle, Fuel Needle, Throttle & Brake Pedals
     sw_bm = bmesh.new()
     add_cylinder(sw_bm, 0.17, 0.17, 0.035, 18, (0.0, 0.0, 0.0), 4, (math.pi * 0.5, 0.0, 0.0))
     add_box(sw_bm, (0.30, 0.03, 0.04), (0.0, 0.0, 0.0), 5)
     add_box(sw_bm, (0.04, 0.03, 0.15), (0.0, 0.0, -0.07), 5)
-    sw_obj = make_mesh_object(f"{prefix}.steering", sw_bm, mats, (-0.36, dash_y_bl + 0.18, eye_y_godot - 0.22), root)
+    sw_obj = make_mesh_object(f"{prefix}.steering", sw_bm, mats, (driver_x, dash_y_bl + 0.18, eye_y_godot - 0.22), root)
     sw_obj.rotation_euler = Euler((math.radians(-68.0), 0.0, 0.0), "XYZ")
 
-    # Animated Speedometer Needle Node
-    nd_bm = bmesh.new()
-    add_box(nd_bm, (0.015, 0.015, 0.075), (0.0, 0.0, 0.035), 12)
-    make_mesh_object(f"{prefix}.needle.speed", nd_bm, mats, (-0.36, dash_y_bl + 0.02, eye_y_godot - 0.18), root)
+    for nname, ox in (("needle.speed", driver_x), ("needle.rpm", driver_x + 0.14), ("needle.fuel", driver_x - 0.14)):
+        nd_bm = bmesh.new()
+        add_box(nd_bm, (0.014, 0.014, 0.068), (0.0, 0.0, 0.032), 12)
+        make_mesh_object(f"{prefix}.{nname}", nd_bm, mats, (ox, dash_y_bl + 0.02, eye_y_godot - 0.18), root)
 
-    # 4 Wheels (Front corners include steering pivot parent)
-    track = w * 0.84
-    ax_front_y = -wb * 0.5
-    ax_rear_y = wb * 0.5
-    w_width = 0.22 if wr < 0.34 else 0.26
+    for pname, px in (("pedal.brake", driver_x - 0.04), ("pedal.throttle", driver_x + 0.08)):
+        pbm = bmesh.new()
+        add_box(pbm, (0.07, 0.02, 0.11), (0.0, -0.03, -0.06), 5, (0.45, 0.0, 0.0))
+        make_mesh_object(f"{prefix}.{pname}", pbm, mats, (px, dash_y_bl + 0.06, ground_clear + 0.26), root)
 
+    # 4 Wheels with Tires, 5-Spoke Alloy Rims & Brake Rotor Discs
+    w_width = 0.22 if wr < 0.34 else (0.30 if is_comm else 0.26)
     corners = [
         ("front.left", True, -track * 0.5, ax_front_y),
         ("front.right", True, track * 0.5, ax_front_y),
@@ -255,8 +313,14 @@ def build_vehicle(spec):
     ]
     for cname, is_front, wx, wy in corners:
         wbm = bmesh.new()
-        add_cylinder(wbm, wr, wr, w_width, 18, (0.0, 0.0, 0.0), 6, (0.0, math.pi * 0.5, 0.0))
-        add_cylinder(wbm, wr * 0.62, wr * 0.62, w_width + 0.02, 12, (0.0, 0.0, 0.0), 7, (0.0, math.pi * 0.5, 0.0))
+        add_cylinder(wbm, wr, wr, w_width, 20, (0.0, 0.0, 0.0), 6, (0.0, math.pi * 0.5, 0.0))
+        # Brake Disc Rotor visible inside wheel barrel
+        add_cylinder(wbm, wr * 0.54, wr * 0.54, 0.04, 16, (-0.04 if wx < 0 else 0.04, 0.0, 0.0), 14, (0.0, math.pi * 0.5, 0.0))
+        # Center Alloy Hub + 5 Spokes
+        add_cylinder(wbm, wr * 0.24, wr * 0.24, w_width + 0.02, 12, (0.0, 0.0, 0.0), 7, (0.0, math.pi * 0.5, 0.0))
+        for sp in range(5):
+            ang = sp * (math.tau / 5.0)
+            add_box(wbm, (w_width + 0.015, 0.045, wr * 0.56), (0.0, math.sin(ang) * wr * 0.30, math.cos(ang) * wr * 0.30), 7, (ang, 0.0, 0.0))
         if is_front:
             steer_empty = bpy.data.objects.new(f"{prefix}.wheel.{cname}.steer", None)
             steer_empty.location = Vector((wx, wy, wr))
@@ -269,8 +333,11 @@ def build_vehicle(spec):
     out_glb = os.path.join(GLB_DIR, f"{vid}.glb")
     bpy.ops.export_scene.gltf(filepath=out_glb, export_format="GLB", use_selection=False, export_apply=True)
 
-    # Write matching VehicleDefinition .tres resource
-    eye_z_godot = 0.14
+    eye_z_godot = -(dash_y_bl + 0.32)
+    # Wait: in Blender Y -> Godot Z: dash_y_bl is negative, driver sits at dash_y_bl + 0.32 -> check sign!
+    # Wait: above, driver seat is at (dash_y_bl + 0.46) in Blender Y, so eye is around (dash_y_bl + 0.38) in Blender Y = same value in Godot Z!
+    eye_z_godot = round(dash_y_bl + 0.34, 3)
+
     res_tres = f"""[gd_resource type="Resource" script_class="VehicleDefinition" load_steps=4 format=3]
 
 [ext_resource type="Script" path="res://scripts/vehicles/VehicleDefinition.gd" id="1_script"]
@@ -294,33 +361,33 @@ wheelbase_m = {wb}
 track_width_m = {track}
 wheel_radius_m = {wr}
 drivetrain = {spec["drive"]}
-suspension_stiffness = {32.0 if cat in ("offroad", "pickup") else 35.0}
-suspension_travel_m = {0.24 if cat in ("offroad", "pickup") else 0.19}
+suspension_stiffness = {38.0 if is_comm else (32.0 if cat in ("offroad", "pickup") else 35.0)}
+suspension_travel_m = {0.22 if is_comm else (0.24 if cat in ("offroad", "pickup") else 0.19)}
 damping_compression = 0.36
 damping_relaxation = 0.52
 tire_friction_slip = {spec["grip"]}
 service_brake_force = {round(spec["mass"] * 0.027, 1)}
 handbrake_force = {round(spec["mass"] * 0.032, 1)}
-rolling_resistance = 0.015
-drag_coefficient = {0.26 if cat == "supercar" else (0.44 if cat in ("offroad", "pickup") else 0.33)}
-frontal_area_m2 = {round(w * h * 0.82, 2)}
+rolling_resistance = {0.020 if is_comm else 0.015}
+drag_coefficient = {0.65 if is_comm else (0.26 if cat == "supercar" else (0.44 if cat in ("offroad", "pickup") else 0.33))}
+frontal_area_m2 = {round(w * h * 0.85, 2)}
 engine_idle_rpm = {spec["idle"]}
 engine_redline_rpm = {spec["red"]}
 peak_torque_nm = {spec["torque"]}
 forward_gear_ratios = PackedFloat32Array({", ".join(str(g) for g in spec["gears"])})
-reverse_gear_ratio = {8.4 if spec["ev"] else 3.2}
+reverse_gear_ratio = {8.4 if spec["ev"] else (4.2 if is_comm else 3.2)}
 final_drive_ratio = {1.0 if spec["ev"] else 3.73}
 drivetrain_efficiency = {0.92 if spec["ev"] else 0.88}
 torque_curve = SubResource("Curve_torque")
 automatic_transmission = true
 manual_transmission_available = {"false" if spec["ev"] else "true"}
-driver_eye_position = Vector3(-0.36, {round(eye_y_godot, 3)}, {eye_z_godot})
+driver_eye_position = Vector3({round(driver_x, 3)}, {round(eye_y_godot, 3)}, {eye_z_godot})
 steering_node_suffix = &"steering"
 steering_axis = Vector3(0, 1, 0)
 steering_turns_lock_to_lock = 3.2
 speed_needle_suffix = &"needle.speed"
 needle_axis = Vector3(0, 1, 0)
-speedometer_max_kmh = {320.0 if cat == "supercar" else 220.0}
+speedometer_max_kmh = {160.0 if is_comm else (320.0 if cat == "supercar" else 220.0)}
 interior_node_suffix = &"body"
 engine_cylinders = {spec["cyl"]}
 electric_motor = {"true" if spec["ev"] else "false"}

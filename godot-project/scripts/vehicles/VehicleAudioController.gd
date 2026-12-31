@@ -8,6 +8,7 @@ var _engine_phase := 0.0
 var _rolling_phase := 0.0
 var _motor_phase := 0.0
 var _turbo_phase := 0.0
+var _skid_phase := 0.0
 var _indicator_click_phase := 0.0
 var _indicator_time := 0.0
 var _shift_time := 0.0
@@ -23,9 +24,12 @@ var _reversing := false
 var _horn_pressed := false
 var _cabin_mode := false
 var _wetness := 0.0
+var _surface_type := 0 # 0=Asphalt, 1=Gravel, 2=Grass
+var _skid_amount := 0.0
 var _filtered_sample := 0.0
 var _noise_seed := 1337
-var _player: AudioStreamPlayer
+var _volume_db := -7.0
+var _player: AudioStreamPlayer3D
 
 func configure(vehicle_definition: VehicleDefinition) -> void:
 	definition = vehicle_definition
@@ -33,24 +37,35 @@ func configure(vehicle_definition: VehicleDefinition) -> void:
 	var stream := AudioStreamGenerator.new()
 	stream.mix_rate = SAMPLE_RATE
 	stream.buffer_length = 0.16
-	_player = AudioStreamPlayer.new()
-	var player := _player
-	player.name = "ProceduralVehicleAudio"
-	player.stream = stream
-	player.volume_db = -7.0
-	add_child(player)
+	_player = AudioStreamPlayer3D.new()
+	_player.name = "ProceduralVehicleAudio"
+	_player.stream = stream
+	_player.volume_db = _volume_db
+	_player.unit_size = 18.0
+	_player.max_distance = 160.0
+	_player.attenuation_model = AudioStreamPlayer3D.ATTENUATION_DISABLED if _cabin_mode else AudioStreamPlayer3D.ATTENUATION_INVERSE_DISTANCE
+	add_child(_player)
 	if DisplayServer.get_name() == "headless":
 		return
-	player.play()
-	_playback = player.get_stream_playback() as AudioStreamGeneratorPlayback
+	_player.play()
+	_playback = _player.get_stream_playback() as AudioStreamGeneratorPlayback
 
 func _exit_tree() -> void:
 	if _player != null:
 		_player.stop()
 	_playback = null
 
+func set_volume_db(db: float) -> void:
+	_volume_db = clampf(db, -36.0, 3.0)
+	if _player != null and is_instance_valid(_player):
+		_player.volume_db = _volume_db
+
 func set_surface_wetness(wetness: float) -> void:
 	_wetness = clampf(wetness, 0.0, 1.0)
+
+func set_surface_and_skid(surface_type: int, skid_amount: float) -> void:
+	_surface_type = clampi(surface_type, 0, 2)
+	_skid_amount = clampf(skid_amount, 0.0, 1.0)
 
 func set_vehicle_state(
 	engine_rpm: float,
@@ -79,6 +94,8 @@ func set_vehicle_state(
 
 func set_cabin_mode(enabled: bool) -> void:
 	_cabin_mode = enabled
+	if _player != null and is_instance_valid(_player):
+		_player.attenuation_model = AudioStreamPlayer3D.ATTENUATION_DISABLED if enabled else AudioStreamPlayer3D.ATTENUATION_INVERSE_DISTANCE
 
 func _next_white_noise() -> float:
 	_noise_seed = (_noise_seed * 1664525 + 1013904223) & 0x7fffffff
@@ -101,12 +118,13 @@ func _process(delta: float) -> void:
 	for frame in range(frames_available):
 		var engine := _synthesize_engine()
 		var rolling := _synthesize_road_noise()
+		var skid := _synthesize_tire_skid()
 		var horn := (sin(_motor_phase * 0.5) + sin(_motor_phase * 0.63) + sin(_motor_phase * 1.25) * 0.2) * 0.055 if _horn_pressed else 0.0
 		var click := _synthesize_indicator_click()
 		var shift_envelope := clampf(_shift_time / 0.18, 0.0, 1.0)
 		if shift_envelope > 0.0 and not definition.electric_motor:
 			engine *= 1.0 - shift_envelope * 0.52
-		var sample := clampf(engine + rolling + horn + click, -0.92, 0.92)
+		var sample := clampf(engine + rolling + skid + horn + click, -0.92, 0.92)
 		if _cabin_mode:
 			_filtered_sample = lerpf(_filtered_sample, sample, 0.30)
 			sample = _filtered_sample
@@ -119,8 +137,7 @@ func _synthesize_engine() -> float:
 		return 0.0
 	var amplitude := 0.075 + _throttle * 0.165
 	if _startup_time > 0.0 and not definition.electric_motor:
-		var crank := sin(_engine_phase * 0.75) * (_startup_time / 0.42) * 0.14
-		return crank
+		return sin(_engine_phase * 0.75) * (_startup_time / 0.42) * 0.14
 	if definition.electric_motor:
 		var whine := sin(_motor_phase) * 0.52 + sin(_motor_phase * 2.0) * 0.24 + sin(_motor_phase * 4.0) * 0.08
 		return whine * (0.025 + clampf(_speed_mps / 45.0, 0.0, 1.0) * 0.065)
@@ -139,7 +156,18 @@ func _synthesize_road_noise() -> float:
 	var tire_noise := (sin(_rolling_phase * 1.7) + sin(_rolling_phase * 2.3) * 0.45) * speed_ratio * 0.020
 	var wind_noise := white * speed_ratio * speed_ratio * 0.024
 	var wet_spray := white * speed_ratio * _wetness * 0.028
-	return tire_noise + wind_noise + wet_spray
+	var surface_rumble := 0.0
+	if _surface_type == 1: # Gravel
+		surface_rumble = white * speed_ratio * 0.055
+	elif _surface_type == 2: # Grass / Off-road
+		surface_rumble = (white * 0.65 + sin(_rolling_phase * 0.5) * 0.35) * speed_ratio * 0.045
+	return tire_noise + wind_noise + wet_spray + surface_rumble
+
+func _synthesize_tire_skid() -> float:
+	if _skid_amount <= 0.05 or _speed_mps < 2.0:
+		return 0.0
+	var squeal := (sin(_skid_phase) * 0.65 + sin(_skid_phase * 1.38) * 0.35) * (1.0 - _wetness * 0.55)
+	return squeal * _skid_amount * 0.095
 
 func _synthesize_indicator_click() -> float:
 	if not _indicator_active or _indicator_time >= 0.075:
@@ -157,3 +185,4 @@ func _advance_phases(engine_frequency: float) -> void:
 	_motor_phase = fmod(_motor_phase + TAU * motor_frequency / SAMPLE_RATE, TAU)
 	var turbo_freq := 1400.0 + _engine_rpm * 0.35
 	_turbo_phase = fmod(_turbo_phase + TAU * turbo_freq / SAMPLE_RATE, TAU)
+	_skid_phase = fmod(_skid_phase + TAU * 920.0 / SAMPLE_RATE, TAU)

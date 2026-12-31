@@ -166,8 +166,8 @@ func _validate_curve_road_collisions(world_builder: WorldBuilder, curve: Curve3D
 
 func validate_vehicle_fleet(world_builder: WorldBuilder) -> void:
 	var definitions := VehicleRegistry.all_definitions()
-	check(definitions.size() >= 30, "Vehicle registry must expose at least 30 distinct vehicles (found %d)." % definitions.size())
-	const BRAKE_AUDIT_IDS := ["sports_coupe72", "suv90", "everyday_evsedan24", "breeze_hatch_gl", "thar_trail_4x4", "stratos_v10"]
+	check(definitions.size() >= 33, "Vehicle registry must expose at least 33 distinct vehicles including commercial class (found %d)." % definitions.size())
+	const BRAKE_AUDIT_IDS := ["sports_coupe72", "suv90", "everyday_evsedan24", "breeze_hatch_gl", "thar_trail_4x4", "stratos_v10", "city_bus_commercial"]
 	for definition in definitions:
 		var candidate := load("res://scripts/vehicles/VehicleController.gd").new() as VehicleController
 		root.add_child(candidate)
@@ -294,7 +294,7 @@ func validate_vehicle() -> void:
 		if child is VehicleWheel3D:
 			wheel_count += 1
 	check(wheel_count == 4, "Vehicle is missing one or more physics wheels.")
-	var engine_audio := vehicle.find_child("ProceduralVehicleAudio", true, false) as AudioStreamPlayer
+	var engine_audio := vehicle.find_child("ProceduralVehicleAudio", true, false) as AudioStreamPlayer3D
 	check(engine_audio != null and engine_audio.stream is AudioStreamGenerator, "RPM engine audio generator is missing.")
 	check(vehicle.global_position.distance_to(world_builder.get_start_position()) < 2.0, "Vehicle reset did not return it to the route.")
 	for _frame in range(4):
@@ -498,6 +498,13 @@ func validate_phase1_lifecycle() -> void:
 	app.hud.set_game_mode("Time Trial")
 	app.hud.set_game_mode("Free Roam")
 	print("PHASE8_GAMEPLAY_PASS: GPS map, POIs, refueling & game modes verified")
+
+	# Vehicle sim stability & surface/pedal/audio check
+	app.vehicle.toggle_doors()
+	check(app.vehicle.doors_open, "Vehicle openable doors/hood/trunk toggle failed.")
+	app.vehicle.toggle_doors()
+	app.vehicle.set_surface_wetness(0.5)
+	check(app.vehicle.get_surface_name() == "ASPHALT", "Unexpected surface detection on road.")
 
 	app.queue_free()
 	await process_frame

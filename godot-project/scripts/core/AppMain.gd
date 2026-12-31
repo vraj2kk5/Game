@@ -316,6 +316,10 @@ func _apply_graphics_settings(s: Dictionary) -> void:
 		camera_rig.set_chase_fov(float(s["fov"]))
 	if traffic != null and s.has("traffic_density"):
 		traffic.set_density(float(s["traffic_density"]))
+	if s.has("volume_pct"):
+		var lin := clampf(float(s["volume_pct"]) / 100.0, 0.001, 1.0)
+		AudioServer.set_bus_volume_db(0, linear_to_db(lin))
+		AudioServer.set_bus_mute(0, float(s["volume_pct"]) <= 0.5)
 
 func _process(delta: float) -> void:
 	if get_tree() != null and not get_tree().paused:

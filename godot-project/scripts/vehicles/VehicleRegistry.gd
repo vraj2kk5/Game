@@ -33,6 +33,9 @@ const _DEFINITIONS := {
 	&"stratos_v10": preload("res://resources/vehicles/stratos_v10.tres"),
 	&"valkyrie_track_r": preload("res://resources/vehicles/valkyrie_track_r.tres"),
 	&"hyperion_ev_x": preload("res://resources/vehicles/hyperion_ev_x.tres"),
+	&"delivery_van_commercial": preload("res://resources/vehicles/delivery_van_commercial.tres"),
+	&"cargo_truck_commercial": preload("res://resources/vehicles/cargo_truck_commercial.tres"),
+	&"city_bus_commercial": preload("res://resources/vehicles/city_bus_commercial.tres"),
 }
 const _ORDERED_IDENTIFIERS := [
 	&"sports_coupe72", &"suv90", &"everyday_evsedan24",
@@ -43,7 +46,8 @@ const _ORDERED_IDENTIFIERS := [
 	&"hilux_expedition", &"scorpio_workhorse", &"ranger_raptor_x",
 	&"apex_gt_coupe", &"track_boxer_s", &"hybrid_gt_tourer",
 	&"zenith_limo_v8", &"e_class_hybrid", &"mayfair_v12",
-	&"stratos_v10", &"valkyrie_track_r", &"hyperion_ev_x"
+	&"stratos_v10", &"valkyrie_track_r", &"hyperion_ev_x",
+	&"delivery_van_commercial", &"cargo_truck_commercial", &"city_bus_commercial"
 ]
 
 static func get_definition(identifier: StringName) -> VehicleDefinition:

@@ -16,6 +16,8 @@ var _dragging := false
 var _doors_open := false
 var _door_left: Node3D
 var _door_right: Node3D
+var _hood: Node3D
+var _trunk: Node3D
 
 func _ready() -> void:
 	stretch = true
@@ -110,6 +112,8 @@ func set_vehicle(def: VehicleDefinition, customization: Dictionary = {}) -> void
 	_preview_instance = null
 	_door_left = null
 	_door_right = null
+	_hood = null
+	_trunk = null
 	if def == null or def.exterior_scene == null:
 		return
 	_preview_instance = def.exterior_scene.instantiate() as Node3D
@@ -119,6 +123,8 @@ func set_vehicle(def: VehicleDefinition, customization: Dictionary = {}) -> void
 	_hide_lod_duplicates(_preview_instance)
 	_door_left = _find_node(_preview_instance, String(def.model_prefix) + "_door_left")
 	_door_right = _find_node(_preview_instance, String(def.model_prefix) + "_door_right")
+	_hood = _find_node(_preview_instance, String(def.model_prefix) + "_hood")
+	_trunk = _find_node(_preview_instance, String(def.model_prefix) + "_trunk")
 	apply_customization_preview(customization)
 	if _cockpit_mode:
 		set_preset("cockpit")
@@ -210,6 +216,10 @@ func set_doors_open(open: bool) -> void:
 		_door_left.rotation.y = deg_to_rad(-55.0 if open else 0.0)
 	if _door_right != null:
 		_door_right.rotation.y = deg_to_rad(55.0 if open else 0.0)
+	if _hood != null:
+		_hood.rotation.x = deg_to_rad(44.0 if open else 0.0)
+	if _trunk != null:
+		_trunk.rotation.x = deg_to_rad(-48.0 if open else 0.0)
 
 func zoom_by(delta_dist: float) -> void:
 	_distance = clampf(_distance + delta_dist, 2.8, 9.0)
