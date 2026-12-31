@@ -282,6 +282,13 @@ func shift_down() -> void:
 func _physics_process(delta: float) -> void:
 	if _mirror_cam != null:
 		_mirror_cam.global_transform = global_transform * Transform3D(Basis.from_euler(Vector3(0.0, PI, 0.0)), Vector3(0.0, definition.dimensions_m.y * 0.78, 0.25))
+	var speed_mps := linear_velocity.length()
+	if speed_mps > 1.5:
+		var drag_force := -linear_velocity.normalized() * (0.42 * speed_mps * speed_mps)
+		apply_central_force(drag_force)
+		if _throttle < 0.05 and not _is_reversing and gear >= 1:
+			var engine_brake := -linear_velocity.normalized() * (180.0 * float(gear))
+			apply_central_force(engine_brake)
 	if not initialized:
 		return
 	if Input.is_action_just_pressed("ignition"):
@@ -446,6 +453,9 @@ func set_paint_color(color: Color) -> void:
 	if not _apply_paint_color_recursive(model, color):
 		push_error("Vehicle has no matching customizable paint material: " + String(definition.identifier))
 
+enum DrivingProfile { ARCADE, SIMULATION, HARDCORE }
+
+var driving_profile: int = DrivingProfile.SIMULATION
 var _mirror_viewport: SubViewport = null
 var _mirror_cam: Camera3D = null
 var _mirror_material: StandardMaterial3D = null
@@ -542,7 +552,7 @@ func reset_to_route() -> void:
 		var route_length: float = route_world.route.get_baked_length()
 		var forward: Vector3 = route_world.get_forward_at(route_length * 0.5)
 		var side := Vector3(-forward.z, 0.0, forward.x).normalized()
-		global_position = start - side * 2.8 + Vector3.UP * 0.05
+		global_position = start - side * 1.85 + Vector3.UP * 0.05
 		global_basis = Basis.looking_at(forward, Vector3.UP)
 	linear_velocity = Vector3.ZERO
 	angular_velocity = Vector3.ZERO
