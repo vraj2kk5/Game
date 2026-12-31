@@ -35,6 +35,7 @@ func setup_navigation(world_builder: WorldBuilder) -> void:
 		nav_map = nav_script.new()
 		nav_map.name = "NavigationMap"
 		add_child(nav_map)
+		nav_map.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	nav_map.setup(world_builder, vehicle)
 
 func set_game_mode(mode_name: String) -> void:

@@ -58,6 +58,8 @@ func get_pois() -> Array[Dictionary]:
 	return pois
 
 func update_streaming(player_pos: Vector3) -> void:
+	if _rain_particles != null and _rain_particles.emitting:
+		_rain_particles.global_position = player_pos + Vector3.UP * 14.0
 	for g in _stream_groups:
 		var node := g["node"] as Node3D
 		if node == null or not is_instance_valid(node):
@@ -205,7 +207,12 @@ func _update_rain_particles(amount: int) -> void:
 		mat.initial_velocity_max = 24.0
 		_rain_particles.process_material = mat
 		var drop := BoxMesh.new()
-		drop.size = Vector3(0.02, 0.45, 0.02)
+		drop.size = Vector3(0.025, 0.72, 0.025)
+		var drop_mat := StandardMaterial3D.new()
+		drop_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+		drop_mat.albedo_color = Color(0.78, 0.85, 0.94, 0.72)
+		drop_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+		drop.material = drop_mat
 		_rain_particles.draw_pass_1 = drop
 		_rain_particles.position = get_start_position() + Vector3.UP * 14.0
 		add_child(_rain_particles)
@@ -452,7 +459,9 @@ func _terrain_material() -> StandardMaterial3D:
 	material.heightmap_enabled = true
 	material.heightmap_texture = load("res://assets/materials/terrain/Ground037_1K-JPG_Displacement.jpg")
 	material.heightmap_scale = 0.03
-	material.roughness = 0.95
+	material.roughness = 0.96
+	material.metallic = 0.0
+	material.metallic_specular = 0.06
 	material.uv1_scale = Vector3(1.0, 1.0, 1.0)
 	material.albedo_color = Color(0.54, 0.56, 0.40)
 	material.texture_filter = BaseMaterial3D.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS_ANISOTROPIC

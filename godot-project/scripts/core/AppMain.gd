@@ -14,8 +14,10 @@ var _road_wetness := 0.0
 var _saved_customizations: Dictionary = {}
 var _saved_settings: Dictionary = {}
 var _autosave_accum := 0.0
+var _scene_load_ms := 0.0
 
 func _ready() -> void:
+	var t0 := Time.get_ticks_usec()
 	process_mode = Node.PROCESS_MODE_ALWAYS
 	input_manager = load("res://scripts/core/InputManager.gd").new()
 	input_manager.name = "InputManager"
@@ -36,7 +38,9 @@ func _ready() -> void:
 		_saved_customizations = (saved["customizations"] as Dictionary).duplicate(true)
 
 	var initial_id: StringName = VehicleRegistry.DEFAULT_VEHICLE
-	if not OS.has_feature("debug") or (not OS.get_cmdline_user_args().has("--capture-screenshot") and not OS.get_cmdline_user_args().has("--capture-screenshots")):
+	var uargs := OS.get_cmdline_user_args()
+	var is_diag := uargs.has("--capture-screenshot") or uargs.has("--capture-screenshots") or uargs.has("--capture-suite") or uargs.has("--benchmark")
+	if not is_diag:
 		if saved.has("vehicle_id"):
 			initial_id = StringName(String(saved["vehicle_id"]))
 	_vehicle_index = _find_vehicle_index(initial_id)
@@ -53,7 +57,7 @@ func _ready() -> void:
 		world.set_night_mode(true)
 
 	var restored_pos := false
-	if not OS.get_cmdline_user_args().has("--capture-screenshot") and not OS.get_cmdline_user_args().has("--capture-screenshots"):
+	if not is_diag:
 		if saved.has("player_pos") and saved["player_pos"] is Array and (saved["player_pos"] as Array).size() == 3:
 			var arr: Array = saved["player_pos"]
 			vehicle.global_position = Vector3(float(arr[0]), float(arr[1]) + 0.15, float(arr[2]))
@@ -88,9 +92,11 @@ func _ready() -> void:
 	_connect_menu_signals()
 	if saved.has("settings") and saved["settings"] is Dictionary:
 		_apply_graphics_settings(saved["settings"] as Dictionary)
+	else:
+		_apply_graphics_settings({"preset": "Medium", "render_scale": 0.90, "msaa": 1, "ssao": true, "fov": 68.0, "traffic_density": 0.70})
 
-	if OS.has_feature("debug"):
-		call_deferred("_apply_debug_capture_arguments")
+	_scene_load_ms = float(Time.get_ticks_usec() - t0) / 1000.0
+	call_deferred("_apply_debug_capture_arguments")
 
 func _connect_menu_signals() -> void:
 	main_menu.vehicle_selected.connect(func(id: StringName) -> void:
@@ -407,6 +413,132 @@ func _apply_debug_capture_arguments() -> void:
 			get_tree().quit(1)
 			return
 		get_tree().quit()
+	elif arguments.has("--capture-suite"):
+		await _run_full_screenshot_suite()
+		get_tree().quit()
+	elif arguments.has("--benchmark"):
+		await _run_gtx1650_benchmark()
+		get_tree().quit()
+
+func _place_vehicle_on_route(station_m: float, lane_offset: float = -1.85) -> void:
+	if world == null or world.route == null or vehicle == null:
+		return
+	var d := clampf(station_m, 20.0, world.route.get_baked_length() - 20.0)
+	var pt := world.route.sample_baked(d, true)
+	var fwd := world.get_forward_at(d)
+	var side := Vector3(-fwd.z, 0.0, fwd.x).normalized()
+	vehicle.freeze = true
+	vehicle.linear_velocity = Vector3.ZERO
+	vehicle.angular_velocity = Vector3.ZERO
+	vehicle.engine_force = 0.0
+	vehicle.brake = 0.0
+	vehicle.global_position = pt + side * lane_offset + Vector3.UP * 0.45
+	vehicle.global_basis = Basis.looking_at(fwd, Vector3.UP)
+	vehicle.sleeping = false
+	vehicle.freeze = false
+
+func _run_full_screenshot_suite() -> void:
+	var suite_dir := "C:/Users/Asus/OneDrive/Desktop/Game/screenshots"
+	DirAccess.make_dir_recursive_absolute(suite_dir)
+	await get_tree().create_timer(0.8).timeout
+	camera_rig.set_mode("chase")
+	await get_tree().process_frame
+	await _save_png_to(suite_dir.path_join("07_highway.png"))
+	camera_rig.set_mode("cockpit")
+	await get_tree().process_frame
+	await _save_png_to(suite_dir.path_join("04_cockpit.png"))
+	camera_rig.set_mode("chase")
+	select_vehicle_by_id(&"everyday_evsedan24")
+	_place_vehicle_on_route(1680.0, -1.85)
+	camera_rig.bind(vehicle)
+	await get_tree().create_timer(0.55).timeout
+	await _save_png_to(suite_dir.path_join("05_third_person.png"))
+	select_vehicle_by_id(&"suv90")
+	_place_vehicle_on_route(890.0, -1.85)
+	camera_rig.bind(vehicle)
+	await get_tree().create_timer(0.55).timeout
+	await _save_png_to(suite_dir.path_join("06_city.png"))
+	select_vehicle_by_id(&"sports_coupe72")
+	_place_vehicle_on_route(2980.0, -1.85)
+	camera_rig.bind(vehicle)
+	await get_tree().create_timer(0.55).timeout
+	await _save_png_to(suite_dir.path_join("08_countryside.png"))
+	_place_vehicle_on_route(2020.0, -1.85)
+	vehicle.headlights_on = true
+	world.set_time_of_day(WorldBuilder.TimeOfDay.NIGHT)
+	camera_rig.bind(vehicle)
+	await get_tree().create_timer(0.55).timeout
+	await _save_png_to(suite_dir.path_join("09_night.png"))
+	world.set_time_of_day(WorldBuilder.TimeOfDay.AFTERNOON)
+	_road_wetness = world.set_weather(WorldBuilder.WeatherType.HEAVY_RAIN)
+	vehicle.set_surface_wetness(_road_wetness)
+	vehicle.wipers_on = true
+	world.update_streaming(vehicle.global_position)
+	await get_tree().create_timer(0.8).timeout
+	await _save_png_to(suite_dir.path_join("10_rain.png"))
+	world.set_weather(WorldBuilder.WeatherType.CLEAR)
+	vehicle.wipers_on = false
+	main_menu.set_menu_open(true, "home")
+	await get_tree().create_timer(0.35, true).timeout
+	await _save_png_to(suite_dir.path_join("01_main_menu.png"))
+	main_menu.set_menu_open(true, "showroom")
+	await get_tree().create_timer(0.45, true).timeout
+	await _save_png_to(suite_dir.path_join("02_showroom.png"))
+	main_menu.set_menu_open(true, "garage")
+	await get_tree().create_timer(0.45, true).timeout
+	await _save_png_to(suite_dir.path_join("03_garage.png"))
+	print("PHASE10_SCREENSHOT_SUITE_SAVED: 10 screenshots in ", suite_dir)
+
+func _save_png_to(abs_path: String) -> bool:
+	await RenderingServer.frame_post_draw
+	var tex := get_viewport().get_texture()
+	if tex == null:
+		return false
+	var img := tex.get_image()
+	if img == null or img.is_empty():
+		return false
+	img.save_png(abs_path)
+	print("SUITE_SCREENSHOT_SAVED: ", abs_path)
+	return true
+
+func _run_gtx1650_benchmark() -> void:
+	print("BENCHMARK_START gpu=", RenderingServer.get_video_adapter_name(), " scene_load_ms=", snappedf(_scene_load_ms, 0.1))
+	var configs := [
+		{"name": "Low_1080p", "render_scale": 0.80, "msaa": 0, "ssao": false, "weather": WorldBuilder.WeatherType.CLEAR, "tod": WorldBuilder.TimeOfDay.MORNING},
+		{"name": "Medium_1080p_Recommended", "render_scale": 0.90, "msaa": 1, "ssao": true, "weather": WorldBuilder.WeatherType.CLEAR, "tod": WorldBuilder.TimeOfDay.MORNING},
+		{"name": "High_1080p", "render_scale": 1.00, "msaa": 2, "ssao": true, "weather": WorldBuilder.WeatherType.CLEAR, "tod": WorldBuilder.TimeOfDay.MORNING},
+		{"name": "Night_HeavyRain_Medium", "render_scale": 0.90, "msaa": 1, "ssao": true, "weather": WorldBuilder.WeatherType.HEAVY_RAIN, "tod": WorldBuilder.TimeOfDay.NIGHT},
+	]
+	for cfg in configs:
+		_apply_graphics_settings(cfg)
+		world.set_time_of_day(int(cfg["tod"]))
+		_road_wetness = world.set_weather(int(cfg["weather"]))
+		vehicle.set_surface_wetness(_road_wetness)
+		vehicle.headlights_on = (int(cfg["tod"]) == WorldBuilder.TimeOfDay.NIGHT)
+		world.update_streaming(vehicle.global_position)
+		for _w in range(25):
+			await get_tree().process_frame
+		var frame_ms_list: Array[float] = []
+		var t_prev := Time.get_ticks_usec()
+		for _f in range(150):
+			await get_tree().process_frame
+			var now := Time.get_ticks_usec()
+			frame_ms_list.append(float(now - t_prev) / 1000.0)
+			t_prev = now
+		frame_ms_list.sort()
+		var sum_ms := 0.0
+		for v in frame_ms_list:
+			sum_ms += v
+		var avg_ms := sum_ms / float(frame_ms_list.size())
+		var p99_ms: float = frame_ms_list[mini(int(floor(frame_ms_list.size() * 0.99)), frame_ms_list.size() - 1)]
+		var avg_fps := 1000.0 / maxf(avg_ms, 0.001)
+		var low1_fps := 1000.0 / maxf(p99_ms, 0.001)
+		var draw_calls := int(Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME))
+		var vram_mb := Performance.get_monitor(Performance.RENDER_VIDEO_MEM_USED) / 1048576.0
+		var ram_mb := OS.get_static_memory_usage() / 1048576.0
+		print("BENCHMARK_RESULT profile=%s avg_fps=%.1f low1_fps=%.1f avg_ms=%.2f p99_ms=%.2f draw_calls=%d vram_mib=%.1f ram_mib=%.1f" % [
+			cfg["name"], avg_fps, low1_fps, avg_ms, p99_ms, draw_calls, vram_mb, ram_mb
+		])
 
 func _capture_viewport_screenshot(label: String) -> bool:
 	if DisplayServer.get_name() == "headless":

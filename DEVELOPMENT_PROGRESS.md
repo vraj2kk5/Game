@@ -1,18 +1,11 @@
 # Development Progress
 
-- **Milestone A (Foundation)**: Godot 4.5-stable installed, Forward+ Vulkan configured, 6.58 km road network & heightfield terrain verified.
-- **Milestone B (Visual & Cockpit Overhaul)**:
-  - Fixed road/terrain winding, chase camera snap, left-lane spawn, transparent glass, and `SubViewport` rear-view mirror (`820e83c`).
-  - Added cockpit mouse head-look, seat position adjustment, interior `OmniLight3D`, and `RearMirrorGlass` (`bdb7d0b`).
-  - Added natural grass terrain tint, `MultiMeshInstance3D` roadside trees, Petrol Pump & EV Charging Station (`d707e43`).
-- **Milestone C (Physics, UI, Traffic, Weather, Save)**:
-  - Added `DrivingProfile` (`ARCADE`, `SIMULATION`, `HARDCORE`), aerodynamic drag, engine braking (`a8bb8ff`).
-  - Added native `MainMenu` (`Esc`) and `HUD` modes (`H`) (`3ab191c`).
-  - Added garage `apply_garage_tuning` & `set_paint_finish` (`4c4dc45`).
-  - Added pooled Indian left-hand `TrafficManager` (`e490be6`).
-  - Added `TimeOfDay` & `WeatherType` with `GPUParticles3D` rain (`c68ee7c`).
-  - Added `user://` `SaveManager` with backup recovery (`12bdf34`).
-- **Final Audit & Release**:
-  - Fixed `MainMenu.gd` `engine_redline_rpm` property access.
-  - Re-verified `SCENE_VALIDATION_PASS` and graphical Forward+ screenshot capture on GTX 1650.
-  - Exported `build/APEX-HORIZON.exe`.
+- **Phase 1 — Critical Runtime Fixes (`c868fc7`)**: Unified vehicle switching lifecycle (`AppMain.gd` + `VehicleController.cleanup()` + `CameraRig._clear_cameras()` + single `TrafficManager.set_player()`), 52 consecutive switch stress test passing, full gamepad `InputManager` bindings, `SaveManager` schema migration + JSON backup recovery.
+- **Phase 2 — Major Graphical Overhaul (`f5d141d`)**: Created 7 CC0 Blender 4.5 Indian environment GLBs (`indian_petrol_station.glb`, `indian_ev_hub.glb`, `indian_highway_gantry.glb`, `indian_dhaba_building.glb`, `indian_tree_canopy.glb`, `indian_palm_tree.glb`, `grass_tuft.glb`), spatially graded road corridor embankments, slope-aligned concrete medians/guardrails, arch tunnel, bridge piers, night streetlights, and MultiMesh foliage.
+- **Phase 3 — Vehicle & Cockpit Realism (`2cd59d3`)**: Centered windshield `RearMirrorGlass` inside top-center bezel, animated fuel/temp gauges, animated wipers (`P`), opening doors (`K`), emissive GLB headlamp/tail/reverse/turn materials, chrome mirrors, and layered startup/turbo/EV/wet-spray procedural audio.
+- **Phase 4 — Intelligent 3D Traffic (`783a2f5`)**: Replaced primitive boxes with 3D Blender Indian traffic GLBs (`traffic_autorickshaw.glb`, `traffic_city_bus.glb`, `traffic_cargo_truck.glb`, `traffic_motorcycle.glb`, Sedans, SUVs) on `AnimatableBody3D` collision hulls with left-hand lanes, safe following gaps, expressway overtaking, and 4 intersection signals.
+- **Phase 5 — Main Menu, 3D Showroom & Garage (`40daeab`)**: Implemented `ShowroomStage.gd` 360° studio turntable viewport inside `MainMenu.gd` with preset camera angles, live functional performance/suspension/drivetrain/cosmetic upgrades, and Graphics/Weather/Traffic settings.
+- **Phase 6 — Open-World Expansion (`eacd458`)**: Expanded drivable road network from `6.58 km` to **`26.27 km`** (`26268.73 m`) across city, mountain pass, industrial, coastal & village loops with spatial corridor grading (`816/816` collision raycasts passing) and chunk/LOD culling.
+- **Phase 7 — Expanded Vehicle Catalog (`a1299d2`)**: Expanded `VehicleRegistry` from 3 to **30 distinct vehicles** across 8 classes (with 27 Blender 4.5 original GLBs + `.tres` definitions), all passing fleet validation.
+- **Phase 8 — Navigation & Gameplay Systems (`3d567ba`)**: Implemented `NavigationMap.gd` offline GPS minimap + pan/zoom fullscreen POI map + turn guidance, proximity fuel/EV servicing (`F`), Free Roam / Highway Cruise / Time Trial / Parking Challenge modes.
+- **Phase 9 & 10 — GTX 1650 Benchmarking, Visual QA, Export & Release**: Fixed minimap clipping & teleport stabilization, captured all 10 suite screenshots (`screenshots/01_main_menu.png` .. `10_rain.png`), benchmarked exported `build/APEX-HORIZON.exe` on GTX 1650, updated all docs, and pushed.

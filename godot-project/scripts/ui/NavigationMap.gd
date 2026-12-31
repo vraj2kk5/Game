@@ -103,6 +103,7 @@ func _build_ui() -> void:
 	_minimap_control = Control.new()
 	_minimap_control.custom_minimum_size = Vector2(184, 174)
 	_minimap_control.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	_minimap_control.clip_contents = true
 	_minimap_control.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_minimap_control.draw.connect(_draw_minimap)
 	mvbox.add_child(_minimap_control)
