@@ -50,7 +50,10 @@ var joypad_axes := {
 	"steer_right": {"axis": JOY_AXIS_LEFT_X, "value": 1.0, "deadzone": 0.14},
 }
 
+var _default_keys := {}
+
 func _ready() -> void:
+	_default_keys = action_keys.duplicate(true)
 	for action in action_keys:
 		if not InputMap.has_action(action):
 			InputMap.add_action(action)
@@ -72,3 +75,62 @@ func _ready() -> void:
 				ja.axis = int(cfg["axis"])
 				ja.axis_value = float(cfg["value"])
 				InputMap.action_add_event(action, ja)
+
+func rebind_action(action_name: String, keycode: int) -> void:
+	if not InputMap.has_action(action_name) or keycode <= 0:
+		return
+	var preserved_joypad: Array[InputEvent] = []
+	for ev in InputMap.action_get_events(action_name):
+		if not (ev is InputEventKey):
+			preserved_joypad.append(ev)
+	InputMap.action_erase_events(action_name)
+	var ke := InputEventKey.new()
+	ke.keycode = keycode
+	ke.physical_keycode = keycode
+	InputMap.action_add_event(action_name, ke)
+	action_keys[action_name] = [keycode]
+	for jev in preserved_joypad:
+		InputMap.action_add_event(action_name, jev)
+
+func reset_default_keybinds() -> void:
+	for action in _default_keys:
+		var keys: Array = _default_keys[action]
+		if keys.is_empty():
+			continue
+		var preserved_joypad: Array[InputEvent] = []
+		for ev in InputMap.action_get_events(action):
+			if not (ev is InputEventKey):
+				preserved_joypad.append(ev)
+		InputMap.action_erase_events(action)
+		action_keys[action] = keys.duplicate()
+		for kc in keys:
+			var ke := InputEventKey.new()
+			ke.keycode = int(kc)
+			ke.physical_keycode = int(kc)
+			InputMap.action_add_event(action, ke)
+		for jev in preserved_joypad:
+			InputMap.action_add_event(action, jev)
+
+func get_action_key_label(action_name: String) -> String:
+	for ev in InputMap.action_get_events(action_name):
+		if ev is InputEventKey:
+			var k := ev as InputEventKey
+			var code := k.keycode if k.keycode != 0 else k.physical_keycode
+			return OS.get_keycode_string(code)
+	return "UNBOUND"
+
+func get_keybinds() -> Dictionary:
+	var out := {}
+	for action in action_keys:
+		for ev in InputMap.action_get_events(action):
+			if ev is InputEventKey:
+				var k := ev as InputEventKey
+				out[action] = int(k.keycode if k.keycode != 0 else k.physical_keycode)
+				break
+	return out
+
+func apply_keybinds(binds: Dictionary) -> void:
+	for action in binds:
+		var kc := int(binds[action])
+		if kc > 0:
+			rebind_action(String(action), kc)

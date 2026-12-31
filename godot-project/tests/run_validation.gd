@@ -466,11 +466,59 @@ func validate_phase1_lifecycle() -> void:
 	check(app.main_menu.visible and paused, "Pause menu did not pause the SceneTree.")
 	app.main_menu._switch_tab("showroom")
 	check(app.main_menu._showroom_stage != null and app.main_menu._showroom_stage._preview_instance != null, "3D Showroom preview instance missing.")
+	app.main_menu._search_edit.text = "Thar"
+	app.main_menu._populate_showroom_list()
+	check(app.main_menu._showroom_list.item_count >= 1, "Showroom search filter failed for Thar.")
+	app.main_menu._search_edit.text = ""
+	app.main_menu._populate_showroom_list()
 	app.main_menu._switch_tab("garage")
-	app.vehicle.apply_extended_tuning(1.25, 1.15, 1.2, 1.1, 0.02, 1.05, 1.1, 1.06)
+	app.main_menu._switch_tab("upgrades")
+	app.main_menu._switch_tab("settings")
+	app.main_menu._switch_tab("home")
+
+	# Ownership, Economy, Physics Upgrades, Keybinds & v3 Save-Restart Verification
+	app.main_menu.sandbox_toggled.emit(false)
+	var credits_before: int = app._credits
+	app.main_menu.buy_vehicle_requested.emit(&"breeze_hatch_gl", 22000)
+	check(app._credits == credits_before - 22000 and app._owned_vehicles.has("breeze_hatch_gl"), "Vehicle purchase did not update credits/owned list.")
+	app.vehicle.vehicle_health = 0.45
+	app.vehicle.tire_wear = 0.60
+	app.vehicle.brake_wear = 0.50
+	app.main_menu.repair_requested.emit(1200)
+	check(is_equal_approx(app.vehicle.vehicle_health, 1.0) and is_zero_approx(app.vehicle.tire_wear), "Garage repair did not restore vehicle condition.")
+	app.vehicle.apply_extended_tuning(1.25, 1.15, 1.2, 1.1, 0.02, 1.05, 1.1, 1.06, 1.20, 1.15, 0.85, "SemiSlick")
+	check(is_equal_approx(app.vehicle.mass, app.vehicle.definition.mass_kg * 0.85), "Weight reduction upgrade did not update physics mass.")
+	app.vehicle.set_caliper_color(Color(0.55, 0.92, 0.12))
+	app.vehicle.set_window_tint(0.60)
+	app.vehicle.set_license_plate("DL 01 AX 9999")
+	app.main_menu.keybind_changed.emit("horn", KEY_H)
+	check(app.input_manager.get_action_key_label("horn") == "H", "Keybind rebind failed.")
 	app.main_menu.toggle_menu()
 	check(not app.main_menu.visible and not paused, "Closing pause menu did not unpause the SceneTree.")
 	check(app.save_progress("test"), "Manual save failed.")
+
+	# Restart persistence simulation (free AppMain, spawn fresh AppMain from v3 save)
+	app.queue_free()
+	await process_frame
+	await process_frame
+
+	var app2 = load("res://scripts/core/AppMain.gd").new()
+	app2.name = "AppMainRestart"
+	root.add_child(app2)
+	await process_frame
+	await physics_frame
+	check(String(app2.vehicle.definition.identifier) == "breeze_hatch_gl", "Restart did not restore active purchased vehicle.")
+	check(is_equal_approx(app2.vehicle.mass, app2.vehicle.definition.mass_kg * 0.85), "Restart did not restore physics weight upgrade.")
+	check(app2.vehicle.license_plate == "DL 01 AX 9999", "Restart did not restore custom license plate.")
+	check(app2.input_manager.get_action_key_label("horn") == "H", "Restart did not restore rebound key.")
+	app2.input_manager.reset_default_keybinds()
+	check(app2.input_manager.get_action_key_label("horn") == "G", "Reset default keybinds failed.")
+	app2.main_menu.sandbox_toggled.emit(true)
+	check(app2._sandbox_mode == true, "Sandbox toggle restoration failed.")
+	print("PHASE10_UI_ECONOMY_PERSISTENCE_PASS")
+
+	# Re-use app2 for remaining traffic/navigation checks
+	app = app2
 
 	# Phase 4 traffic verification
 	var tm: TrafficManager = app.traffic

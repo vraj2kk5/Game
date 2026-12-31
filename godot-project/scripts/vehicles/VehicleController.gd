@@ -413,7 +413,7 @@ func set_surface_wetness(wetness: float) -> void:
 		_audio_controller.set_surface_wetness(_surface_wetness)
 	if definition == null:
 		return
-	var grip_scale := lerpf(1.0, definition.wet_grip_multiplier, _surface_wetness) * _grip_multiplier
+	var grip_scale := lerpf(1.0, definition.wet_grip_multiplier, _surface_wetness) * _grip_multiplier * _get_tire_compound_multiplier(current_surface_type) * (1.0 - maxf(tire_wear - 0.25, 0.0) * 0.38)
 	for wheel in _vehicle_wheels:
 		wheel.wheel_friction_slip = definition.tire_friction_slip * grip_scale
 
@@ -507,9 +507,10 @@ func _physics_process(delta: float) -> void:
 	_brake_input_live = braking
 	var wet_grip := lerpf(1.0, definition.wet_grip_multiplier, _surface_wetness)
 	_detect_road_surface(wet_grip)
-	brake = braking * definition.service_brake_force * wet_grip * _brake_multiplier
+	var effective_brake_health := 1.0 - maxf(brake_wear - 0.25, 0.0) * 0.40
+	brake = braking * definition.service_brake_force * wet_grip * _brake_multiplier * effective_brake_health
 	for wheel in _vehicle_wheels:
-		var rear_handbrake := handbrake * definition.handbrake_force * wet_grip * _brake_multiplier if not wheel.use_as_steering else 0.0
+		var rear_handbrake := handbrake * definition.handbrake_force * wet_grip * _brake_multiplier * effective_brake_health if not wheel.use_as_steering else 0.0
 		wheel.brake += rear_handbrake
 
 	_shift_cooldown = maxf(_shift_cooldown - delta, 0.0)
@@ -547,9 +548,11 @@ func _detect_road_surface(wet_grip: float) -> void:
 	else:
 		current_surface_type = 0
 	var surf_mult := 0.60 if current_surface_type == 2 else (0.78 if current_surface_type == 1 else 1.0)
+	var compound_mult := _get_tire_compound_multiplier(current_surface_type)
+	var wear_mult := 1.0 - maxf(tire_wear - 0.25, 0.0) * 0.38
 	for wheel in _vehicle_wheels:
 		if is_instance_valid(wheel):
-			wheel.wheel_friction_slip = definition.tire_friction_slip * wet_grip * _grip_multiplier * surf_mult
+			wheel.wheel_friction_slip = definition.tire_friction_slip * wet_grip * _grip_multiplier * surf_mult * compound_mult * wear_mult
 
 func _apply_driving_assists(braking: float, handbrake: float) -> void:
 	abs_active = false
@@ -589,7 +592,8 @@ func _calculate_engine_force(throttle: float, reversing: bool) -> float:
 	for wheel in _vehicle_wheels:
 		if wheel.use_as_traction:
 			driven_wheel_count += 1
-	var output_force := definition.peak_torque_nm * _power_multiplier * _exhaust_multiplier * torque_multiplier * ratio * (definition.final_drive_ratio * _final_drive_multiplier) * definition.drivetrain_efficiency / definition.wheel_radius_m
+	var health_scale := 0.72 + 0.28 * vehicle_health
+	var output_force := definition.peak_torque_nm * _power_multiplier * _ecu_multiplier * _turbo_multiplier * _exhaust_multiplier * health_scale * torque_multiplier * ratio * (definition.final_drive_ratio * _final_drive_multiplier) * definition.drivetrain_efficiency / definition.wheel_radius_m
 	output_force /= float(maxi(driven_wheel_count, 1))
 	return output_force * throttle if reversing else -output_force * throttle
 
@@ -636,9 +640,18 @@ func _process(_delta: float) -> void:
 	var dist_km := speed_mps() * _delta * 0.001
 	odometer_km += dist_km
 	trip_km += dist_km
-	if ownership_enabled and ignition_on and _throttle > 0.02:
-		var burn := (0.00018 if definition.electric_motor else 0.00032) * _throttle * _delta
-		fuel_level = maxf(fuel_level - burn, 0.0)
+	if ownership_enabled:
+		if ignition_on and _throttle > 0.02:
+			var burn := (0.00018 if definition.electric_motor else 0.00032) * _throttle * _delta * _ecu_multiplier
+			fuel_level = maxf(fuel_level - burn, 0.0)
+		if dist_km > 0.0:
+			tire_wear = clampf(tire_wear + dist_km * (0.0045 if current_surface_type != 0 else 0.0018), 0.0, 1.0)
+		if _brake_input_live > 0.15 and speed_mps() > 2.0:
+			brake_wear = clampf(brake_wear + _brake_input_live * speed_mps() * _delta * 0.000018, 0.0, 1.0)
+		var spd := speed_mps()
+		if _prev_speed_mps - spd > 11.0 and get_contact_count() > 0:
+			vehicle_health = clampf(vehicle_health - (_prev_speed_mps - spd) * 0.0065, 0.20, 1.0)
+		_prev_speed_mps = spd
 	var target_temp := 90.0 + _throttle * 7.0 if ignition_on else 35.0
 	engine_temp_c = move_toward(engine_temp_c, target_temp, _delta * 2.5)
 	_update_visual_animation(_delta)
@@ -751,7 +764,11 @@ func apply_extended_tuning(
 	ride_height_delta: float = 0.0,
 	final_drive_mult: float = 1.0,
 	steer_sens_mult: float = 1.0,
-	exhaust_mult: float = 1.0
+	exhaust_mult: float = 1.0,
+	ecu_mult: float = 1.0,
+	turbo_mult: float = 1.0,
+	weight_mult: float = 1.0,
+	tire_compound: String = "Street"
 ) -> void:
 	_power_multiplier = clampf(power_mult, 0.8, 1.6)
 	_brake_multiplier = clampf(brake_mult, 0.8, 1.5)
@@ -760,15 +777,85 @@ func apply_extended_tuning(
 	_ride_height_offset = clampf(ride_height_delta, -0.04, 0.06)
 	_final_drive_multiplier = clampf(final_drive_mult, 0.85, 1.25)
 	_steer_sens_multiplier = clampf(steer_sens_mult, 0.75, 1.4)
-	_exhaust_multiplier = clampf(exhaust_mult, 0.95, 1.12)
+	_exhaust_multiplier = clampf(exhaust_mult, 0.95, 1.15)
+	_ecu_multiplier = clampf(ecu_mult, 0.90, 1.35)
+	_turbo_multiplier = clampf(turbo_mult, 1.00, 1.45)
+	_weight_multiplier = clampf(weight_mult, 0.80, 1.15)
+	_tire_compound = tire_compound
 	if definition == null:
 		return
-	var grip_scale := lerpf(1.0, definition.wet_grip_multiplier, _surface_wetness) * _grip_multiplier
+	mass = definition.mass_kg * _weight_multiplier
+	var grip_scale := lerpf(1.0, definition.wet_grip_multiplier, _surface_wetness) * _grip_multiplier * _get_tire_compound_multiplier(current_surface_type) * (1.0 - maxf(tire_wear - 0.25, 0.0) * 0.38)
 	for wheel in _vehicle_wheels:
 		if is_instance_valid(wheel):
 			wheel.wheel_friction_slip = definition.tire_friction_slip * grip_scale
 			wheel.suspension_stiffness = definition.suspension_stiffness * _suspension_stiff_mult
 			wheel.wheel_rest_length = maxf(0.08, definition.suspension_travel_m + _ride_height_offset)
+
+func _get_tire_compound_multiplier(surf_type: int) -> float:
+	match _tire_compound:
+		"SemiSlick":
+			return 0.76 if surf_type != 0 else 1.12
+		"OffRoad":
+			return 1.25 if surf_type != 0 else 0.94
+	return 1.0
+
+func set_caliper_color(color: Color) -> void:
+	_caliper_color = color
+	_caliper_custom = true
+	if model == null:
+		return
+	_apply_slot_tint_recursive(model, ["caliper"], color, 0.45, 0.32)
+
+func set_window_tint(tint_alpha: float) -> void:
+	_window_tint = clampf(tint_alpha, 0.14, 0.82)
+	if model == null:
+		return
+	_apply_glass_tint_recursive(model, _window_tint)
+
+func _apply_glass_tint_recursive(parent: Node, tint_alpha: float) -> void:
+	if parent is MeshInstance3D:
+		var mi := parent as MeshInstance3D
+		if mi.mesh != null:
+			for s in range(mi.mesh.get_surface_count()):
+				var m := mi.get_active_material(s) as StandardMaterial3D
+				if m == null:
+					continue
+				var nm := m.resource_name.to_lower()
+				if "glass" in nm or "window" in nm or "windshield" in nm:
+					var dup := m.duplicate() as StandardMaterial3D
+					dup.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+					var shade := clampf(0.75 - (tint_alpha - 0.22) * 0.85, 0.12, 0.80)
+					dup.albedo_color = Color(shade * 0.88, shade * 0.96, shade, tint_alpha)
+					mi.set_surface_override_material(s, dup)
+	for c in parent.get_children():
+		_apply_glass_tint_recursive(c, tint_alpha)
+
+func set_license_plate(plate_text: String) -> void:
+	var cleaned := plate_text.strip_edges().to_upper().substr(0, 14)
+	if not cleaned.is_empty():
+		license_plate = cleaned
+
+func repair_vehicle(full_service: bool = true) -> void:
+	vehicle_health = 1.0
+	if full_service:
+		tire_wear = 0.0
+		brake_wear = 0.0
+		fuel_level = 1.0
+	if definition != null:
+		set_surface_wetness(_surface_wetness)
+
+func set_wheel_style(style_idx: int) -> void:
+	_wheel_style = clampi(style_idx, 0, 3)
+	match _wheel_style:
+		0:
+			set_wheel_finish(Color(0.84, 0.86, 0.88), 0.88, 0.20)
+		1:
+			set_wheel_finish(Color(0.32, 0.35, 0.39), 0.92, 0.18)
+		2:
+			set_wheel_finish(Color(0.68, 0.54, 0.32), 0.90, 0.22)
+		3:
+			set_wheel_finish(Color(0.10, 0.11, 0.13), 0.35, 0.42)
 
 func set_wheel_finish(color: Color, metallic: float = 0.88, roughness: float = 0.22) -> void:
 	_wheel_color = color
@@ -811,10 +898,13 @@ func reset_to_stock_tuning() -> void:
 	_paint_custom = false
 	_wheel_custom = false
 	_interior_custom = false
+	_caliper_custom = false
 	_paint_metallic = 0.35
 	_paint_roughness = 0.22
 	_paint_clearcoat = 0.88
-	apply_extended_tuning(1.0, 1.0, 1.0, 1.0, 0.0, 1.0, 1.0, 1.0)
+	_window_tint = 0.22
+	_wheel_style = 0
+	apply_extended_tuning(1.0, 1.0, 1.0, 1.0, 0.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, "Street")
 	if model != null and route_world != null and definition != null:
 		build(route_world, definition)
 
@@ -831,10 +921,17 @@ func get_customization() -> Dictionary:
 		"wheel_r": _wheel_color.r,
 		"wheel_g": _wheel_color.g,
 		"wheel_b": _wheel_color.b,
+		"wheel_style": _wheel_style,
 		"interior_custom": _interior_custom,
 		"interior_r": _interior_color.r,
 		"interior_g": _interior_color.g,
 		"interior_b": _interior_color.b,
+		"caliper_custom": _caliper_custom,
+		"caliper_r": _caliper_color.r,
+		"caliper_g": _caliper_color.g,
+		"caliper_b": _caliper_color.b,
+		"window_tint": _window_tint,
+		"license_plate": license_plate,
 		"power_mult": _power_multiplier,
 		"brake_mult": _brake_multiplier,
 		"grip_mult": _grip_multiplier,
@@ -843,13 +940,28 @@ func get_customization() -> Dictionary:
 		"final_drive_mult": _final_drive_multiplier,
 		"steer_sens_mult": _steer_sens_multiplier,
 		"exhaust_mult": _exhaust_multiplier,
+		"ecu_mult": _ecu_multiplier,
+		"turbo_mult": _turbo_multiplier,
+		"weight_mult": _weight_multiplier,
+		"tire_compound": _tire_compound,
 		"driving_profile": driving_profile,
+		"vehicle_health": vehicle_health,
+		"tire_wear": tire_wear,
+		"brake_wear": brake_wear,
+		"fuel_level": fuel_level,
+		"odometer_km": odometer_km,
 	}
 
 func apply_customization(data: Dictionary) -> void:
 	if data.is_empty():
 		return
 	driving_profile = int(data.get("driving_profile", DrivingProfile.SIMULATION))
+	vehicle_health = clampf(float(data.get("vehicle_health", 1.0)), 0.2, 1.0)
+	tire_wear = clampf(float(data.get("tire_wear", 0.0)), 0.0, 1.0)
+	brake_wear = clampf(float(data.get("brake_wear", 0.0)), 0.0, 1.0)
+	fuel_level = clampf(float(data.get("fuel_level", fuel_level)), 0.05, 1.0)
+	odometer_km = maxf(float(data.get("odometer_km", odometer_km)), 0.0)
+	set_license_plate(String(data.get("license_plate", license_plate)))
 	apply_extended_tuning(
 		float(data.get("power_mult", 1.0)),
 		float(data.get("brake_mult", 1.0)),
@@ -858,7 +970,11 @@ func apply_customization(data: Dictionary) -> void:
 		float(data.get("ride_height_offset", 0.0)),
 		float(data.get("final_drive_mult", 1.0)),
 		float(data.get("steer_sens_mult", 1.0)),
-		float(data.get("exhaust_mult", 1.0))
+		float(data.get("exhaust_mult", 1.0)),
+		float(data.get("ecu_mult", 1.0)),
+		float(data.get("turbo_mult", 1.0)),
+		float(data.get("weight_mult", 1.0)),
+		String(data.get("tire_compound", "Street"))
 	)
 	_paint_metallic = float(data.get("metallic", _paint_metallic))
 	_paint_roughness = float(data.get("roughness", _paint_roughness))
@@ -868,8 +984,14 @@ func apply_customization(data: Dictionary) -> void:
 		set_paint_color(Color(float(data.get("paint_r", 0.88)), float(data.get("paint_g", 0.42)), float(data.get("paint_b", 0.12))))
 	if bool(data.get("wheel_custom", false)):
 		set_wheel_finish(Color(float(data.get("wheel_r", 0.82)), float(data.get("wheel_g", 0.84)), float(data.get("wheel_b", 0.86))))
+	elif data.has("wheel_style"):
+		_wheel_style = int(data.get("wheel_style", 0))
 	if bool(data.get("interior_custom", false)):
 		set_interior_tint(Color(float(data.get("interior_r", 0.25)), float(data.get("interior_g", 0.23)), float(data.get("interior_b", 0.22))))
+	if bool(data.get("caliper_custom", false)):
+		set_caliper_color(Color(float(data.get("caliper_r", 0.85)), float(data.get("caliper_g", 0.14)), float(data.get("caliper_b", 0.12))))
+	if data.has("window_tint"):
+		set_window_tint(float(data.get("window_tint", 0.22)))
 
 func set_paint_finish(metallic: float, roughness: float, clearcoat: float) -> void:
 	_paint_metallic = metallic
@@ -916,10 +1038,23 @@ var _ride_height_offset := 0.0
 var _final_drive_multiplier := 1.0
 var _steer_sens_multiplier := 1.0
 var _exhaust_multiplier := 1.0
+var _ecu_multiplier := 1.0
+var _turbo_multiplier := 1.0
+var _weight_multiplier := 1.0
+var _tire_compound := "Street"
+var _wheel_style := 0
 var _wheel_color := Color(0.82, 0.84, 0.86)
 var _wheel_custom := false
 var _interior_color := Color(0.75, 0.72, 0.68)
 var _interior_custom := false
+var _caliper_color := Color(0.85, 0.14, 0.12)
+var _caliper_custom := false
+var _window_tint := 0.22
+var vehicle_health := 1.0
+var tire_wear := 0.0
+var brake_wear := 0.0
+var license_plate := "MH 12 AX 2026"
+var _prev_speed_mps := 0.0
 var _mirror_viewport: SubViewport = null
 var _mirror_cam: Camera3D = null
 var _mirror_material: StandardMaterial3D = null

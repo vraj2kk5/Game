@@ -13,6 +13,10 @@ var _capture_in_progress := false
 var _road_wetness := 0.0
 var _saved_customizations: Dictionary = {}
 var _saved_settings: Dictionary = {}
+var _credits := 250000
+var _sandbox_mode := true
+var _owned_vehicles: Array[String] = ["sports_coupe72", "suv90", "everyday_evsedan24"]
+var _last_reward_odo := 0.0
 var _autosave_accum := 0.0
 var _scene_load_ms := 0.0
 
@@ -36,6 +40,18 @@ func _ready() -> void:
 	var saved := SaveManager.load_state()
 	if saved.has("customizations") and saved["customizations"] is Dictionary:
 		_saved_customizations = (saved["customizations"] as Dictionary).duplicate(true)
+	if saved.has("credits"):
+		_credits = int(saved["credits"])
+	if saved.has("sandbox_mode"):
+		_sandbox_mode = bool(saved["sandbox_mode"])
+	if saved.has("owned_vehicles") and saved["owned_vehicles"] is Array:
+		_owned_vehicles.clear()
+		for oid in saved["owned_vehicles"]:
+			_owned_vehicles.append(String(oid))
+		if _owned_vehicles.is_empty():
+			_owned_vehicles = ["sports_coupe72"]
+	if saved.has("keybinds") and saved["keybinds"] is Dictionary and input_manager != null and input_manager.has_method("apply_keybinds"):
+		input_manager.apply_keybinds(saved["keybinds"] as Dictionary)
 
 	var initial_id: StringName = VehicleRegistry.DEFAULT_VEHICLE
 	var uargs := OS.get_cmdline_user_args()
@@ -89,8 +105,11 @@ func _ready() -> void:
 	main_menu.name = "MainMenu"
 	add_child(main_menu)
 	main_menu.setup(_vehicle_definitions, _vehicle_index)
+	main_menu.set_input_manager(input_manager)
+	main_menu.set_economy_state(_credits, _sandbox_mode, _owned_vehicles)
 	main_menu.set_active_vehicle(_vehicle_index, vehicle.get_customization())
 	main_menu.set_profile_display(vehicle.driving_profile)
+	_last_reward_odo = vehicle.odometer_km
 	_connect_menu_signals()
 	if saved.has("settings") and saved["settings"] is Dictionary:
 		_apply_graphics_settings(saved["settings"] as Dictionary)
@@ -142,9 +161,117 @@ func _connect_menu_signals() -> void:
 				float(t.get("ride_height_offset", 0.0)),
 				float(t.get("final_drive_mult", 1.0)),
 				float(t.get("steer_sens_mult", 1.0)),
-				float(t.get("exhaust_mult", 1.0))
+				float(t.get("exhaust_mult", 1.0)),
+				float(t.get("ecu_mult", 1.0)),
+				float(t.get("turbo_mult", 1.0)),
+				float(t.get("weight_mult", 1.0)),
+				String(t.get("tire_compound", "Street"))
 			)
 			_store_current_customization()
+			save_progress("Updated performance package")
+	)
+	main_menu.caliper_selected.connect(func(cc: Color) -> void:
+		if vehicle != null:
+			vehicle.set_caliper_color(cc)
+			_store_current_customization()
+			main_menu.set_customization_preview(vehicle.get_customization())
+			save_progress("Saved caliper finish")
+	)
+	main_menu.wheel_style_selected.connect(func(style_idx: int) -> void:
+		if vehicle != null:
+			vehicle.set_wheel_style(style_idx)
+			_store_current_customization()
+			main_menu.set_customization_preview(vehicle.get_customization())
+			save_progress("Saved wheel style")
+	)
+	main_menu.window_tint_selected.connect(func(alpha: float) -> void:
+		if vehicle != null:
+			vehicle.set_window_tint(alpha)
+			_store_current_customization()
+			main_menu.set_customization_preview(vehicle.get_customization())
+			save_progress("Saved window tint")
+	)
+	main_menu.license_plate_changed.connect(func(plate: String) -> void:
+		if vehicle != null:
+			vehicle.set_license_plate(plate)
+			_store_current_customization()
+			main_menu.set_customization_preview(vehicle.get_customization())
+			save_progress("Updated license plate")
+	)
+	main_menu.world_map_requested.connect(func() -> void:
+		if hud != null and hud.nav_map != null and not hud.nav_map.is_full_map_open():
+			hud.nav_map.toggle_full_map()
+	)
+	main_menu.test_drive_requested.connect(func(_id: StringName) -> void:
+		if hud != null:
+			hud.set_station_prompt("Test Driving " + (vehicle.definition.display_name if vehicle != null else ""))
+	)
+	main_menu.buy_vehicle_requested.connect(func(id: StringName, price: int) -> void:
+		var id_s := String(id)
+		if not _owned_vehicles.has(id_s):
+			if not _sandbox_mode and _credits < price:
+				main_menu.set_save_feedback("Insufficient credits (Need CR %d)" % price)
+				return
+			if not _sandbox_mode:
+				_credits -= price
+			_owned_vehicles.append(id_s)
+		select_vehicle_by_id(id)
+		main_menu.set_economy_state(_credits, _sandbox_mode, _owned_vehicles)
+		save_progress("Purchased " + id_s)
+	)
+	main_menu.sell_vehicle_requested.connect(func(id: StringName, value: int) -> void:
+		var id_s := String(id)
+		if _sandbox_mode or _owned_vehicles.size() <= 1 or not _owned_vehicles.has(id_s):
+			return
+		_owned_vehicles.erase(id_s)
+		_credits += value
+		select_vehicle_by_id(StringName(_owned_vehicles[0]))
+		main_menu.set_economy_state(_credits, _sandbox_mode, _owned_vehicles)
+		save_progress("Sold vehicle (+CR %d)" % value)
+	)
+	main_menu.repair_requested.connect(func(cost: int) -> void:
+		if vehicle == null:
+			return
+		if not _sandbox_mode and _credits < cost:
+			main_menu.set_save_feedback("Need CR %d for full repair" % cost)
+			return
+		if not _sandbox_mode:
+			_credits -= cost
+		vehicle.repair_vehicle(true)
+		_store_current_customization()
+		main_menu.set_economy_state(_credits, _sandbox_mode, _owned_vehicles)
+		main_menu.set_customization_preview(vehicle.get_customization())
+		save_progress("Vehicle repaired & serviced")
+	)
+	main_menu.refuel_requested.connect(func(cost: int) -> void:
+		if vehicle == null:
+			return
+		if not _sandbox_mode and _credits < cost:
+			main_menu.set_save_feedback("Need CR %d to refuel" % cost)
+			return
+		if not _sandbox_mode:
+			_credits -= cost
+		vehicle.refuel_or_recharge(1.0)
+		_store_current_customization()
+		main_menu.set_economy_state(_credits, _sandbox_mode, _owned_vehicles)
+		main_menu.set_customization_preview(vehicle.get_customization())
+		save_progress("Refueled / recharged to 100%")
+	)
+	main_menu.sandbox_toggled.connect(func(enabled: bool) -> void:
+		_sandbox_mode = enabled
+		main_menu.set_economy_state(_credits, _sandbox_mode, _owned_vehicles)
+		save_progress("Sandbox Mode " + ("enabled" if enabled else "disabled (Career active)"))
+	)
+	main_menu.keybind_changed.connect(func(act: String, kc: int) -> void:
+		if input_manager != null and input_manager.has_method("rebind_action"):
+			input_manager.rebind_action(act, kc)
+			save_progress("Updated control: " + act)
+	)
+	main_menu.reset_keybinds_requested.connect(func() -> void:
+		if input_manager != null and input_manager.has_method("reset_default_keybinds"):
+			input_manager.reset_default_keybinds()
+			main_menu.set_input_manager(input_manager)
+			save_progress("Reset default keyboard controls")
 	)
 	main_menu.reset_stock_requested.connect(func() -> void:
 		if vehicle != null:
@@ -273,6 +400,7 @@ func _switch_to_index(target_index: int, preserve_transform: bool) -> bool:
 		return false
 	_vehicle_index = clamped_idx
 	vehicle = next_vehicle
+	_last_reward_odo = vehicle.odometer_km
 	if camera_rig != null:
 		camera_rig.bind(vehicle)
 	if hud != null:
@@ -297,6 +425,10 @@ func save_progress(feedback: String = "") -> bool:
 		"player_rot_y": vehicle.rotation.y,
 		"road_wetness": _road_wetness,
 		"night_mode": world_environment_is_night(),
+		"credits": _credits,
+		"sandbox_mode": _sandbox_mode,
+		"owned_vehicles": _owned_vehicles,
+		"keybinds": input_manager.get_keybinds() if (input_manager != null and input_manager.has_method("get_keybinds")) else {},
 		"customizations": _saved_customizations,
 		"settings": _saved_settings,
 		"discovered_pois": hud.nav_map.get_discovered_map() if (hud != null and hud.nav_map != null) else {},
@@ -333,6 +465,12 @@ func _process(delta: float) -> void:
 		if world != null and vehicle != null and is_instance_valid(vehicle):
 			world.update_streaming(vehicle.global_position)
 			_update_station_proximity()
+			if vehicle.odometer_km - _last_reward_odo >= 1.0:
+				var whole_km := int(floor(vehicle.odometer_km - _last_reward_odo))
+				_last_reward_odo += float(whole_km)
+				_credits += whole_km * 150
+				if main_menu != null:
+					main_menu.set_economy_state(_credits, _sandbox_mode, _owned_vehicles)
 
 func _update_station_proximity() -> void:
 	if hud == null or world == null or vehicle == null:
@@ -372,8 +510,10 @@ func _input(event: InputEvent) -> void:
 		for poi in world.get_pois():
 			var pt := String(poi["type"])
 			if pt == "garage" and vehicle.global_position.distance_to(poi["position"] as Vector3) < 28.0:
-				vehicle.refuel_or_recharge(1.0)
+				vehicle.repair_vehicle(true)
 				vehicle.engine_temp_c = 86.0
+				_store_current_customization()
+				main_menu.set_customization_preview(vehicle.get_customization())
 				main_menu.set_menu_open(true, "garage")
 				return
 			elif pt in ["fuel", "ev"] and vehicle.global_position.distance_to(poi["position"] as Vector3) < 28.0:
@@ -505,6 +645,12 @@ func _run_full_screenshot_suite() -> void:
 	main_menu.set_menu_open(true, "garage")
 	await get_tree().create_timer(0.45, true).timeout
 	await _save_png_to(suite_dir.path_join("03_garage.png"))
+	main_menu.set_menu_open(true, "upgrades")
+	await get_tree().create_timer(0.45, true).timeout
+	await _save_png_to(suite_dir.path_join("03b_upgrades.png"))
+	main_menu.set_menu_open(true, "settings")
+	await get_tree().create_timer(0.45, true).timeout
+	await _save_png_to(suite_dir.path_join("03c_settings.png"))
 	print("PHASE10_SCREENSHOT_SUITE_SAVED: 10 screenshots in ", suite_dir)
 
 func _save_png_to(abs_path: String) -> bool:

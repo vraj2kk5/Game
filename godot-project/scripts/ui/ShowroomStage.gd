@@ -1,6 +1,8 @@
 class_name ShowroomStage
 extends SubViewportContainer
 
+const VehicleAudioControllerScript = preload("res://scripts/vehicles/VehicleAudioController.gd")
+
 var _viewport: SubViewport
 var _stage_root: Node3D
 var _camera: Camera3D
@@ -18,6 +20,9 @@ var _door_left: Node3D
 var _door_right: Node3D
 var _hood: Node3D
 var _trunk: Node3D
+var _audio_preview: Node
+var _sound_preview_time := 0.0
+var _plate_label: Label3D
 
 func _ready() -> void:
 	stretch = true
@@ -44,7 +49,7 @@ func _ready() -> void:
 	studio_sky.sky_material = studio_mat
 	env.sky = studio_sky
 	env.ambient_light_source = Environment.AMBIENT_SOURCE_SKY
-	env.ambient_light_energy = 0.65
+	env.ambient_light_energy = 0.92
 	env.tonemap_mode = Environment.TONE_MAPPER_ACES
 	var we := WorldEnvironment.new()
 	we.environment = env
@@ -52,11 +57,17 @@ func _ready() -> void:
 
 	# Three-point studio lighting
 	var key := DirectionalLight3D.new()
-	key.light_energy = 1.65
-	key.light_color = Color(1.0, 0.96, 0.90)
-	key.rotation_degrees = Vector3(-42, 32, 0)
+	key.light_energy = 1.95
+	key.light_color = Color(1.0, 0.97, 0.92)
+	key.rotation_degrees = Vector3(-38, 36, 0)
 	key.shadow_enabled = true
 	_stage_root.add_child(key)
+
+	var fill := DirectionalLight3D.new()
+	fill.light_energy = 0.72
+	fill.light_color = Color(0.75, 0.86, 1.0)
+	fill.rotation_degrees = Vector3(-24, -125, 0)
+	_stage_root.add_child(fill)
 
 	var rim := SpotLight3D.new()
 	rim.light_energy = 3.2
@@ -100,13 +111,21 @@ func _ready() -> void:
 	_stage_root.add_child(_preview_root)
 
 	_camera = Camera3D.new()
-	_camera.fov = 52.0
+	_camera.fov = 50.0
+	_camera.h_offset = -0.85
 	_camera.current = true
 	_stage_root.add_child(_camera)
 	_update_camera()
 
 func set_vehicle(def: VehicleDefinition, customization: Dictionary = {}) -> void:
 	_active_def = def
+	_sound_preview_time = 0.0
+	if _audio_preview != null and is_instance_valid(_audio_preview):
+		_audio_preview.queue_free()
+	_audio_preview = null
+	if _plate_label != null and is_instance_valid(_plate_label):
+		_plate_label.queue_free()
+	_plate_label = null
 	if _preview_instance != null and is_instance_valid(_preview_instance):
 		_preview_instance.queue_free()
 	_preview_instance = null
@@ -125,11 +144,32 @@ func set_vehicle(def: VehicleDefinition, customization: Dictionary = {}) -> void
 	_door_right = _find_node(_preview_instance, String(def.model_prefix) + "_door_right")
 	_hood = _find_node(_preview_instance, String(def.model_prefix) + "_hood")
 	_trunk = _find_node(_preview_instance, String(def.model_prefix) + "_trunk")
+
+	_plate_label = Label3D.new()
+	_plate_label.font_size = 24
+	_plate_label.pixel_size = 0.0045
+	_plate_label.modulate = Color(0.95, 0.96, 0.98)
+	_plate_label.outline_modulate = Color(0.05, 0.06, 0.08)
+	_plate_label.outline_size = 8
+	_plate_label.position = Vector3(0.0, maxf(def.dimensions_m.y * 0.30, 0.38), def.dimensions_m.z * 0.495)
+	_preview_instance.add_child(_plate_label)
+
+	_audio_preview = VehicleAudioControllerScript.new()
+	_stage_root.add_child(_audio_preview)
+	_audio_preview.configure(def)
+	_audio_preview.set_cabin_mode(true)
+	_audio_preview.set_vehicle_state(def.engine_idle_rpm, 0.0, 0.0, 1, false, false, false, false, false)
+
 	apply_customization_preview(customization)
 	if _cockpit_mode:
 		set_preset("cockpit")
 	else:
 		_update_camera()
+
+func play_sound_preview() -> void:
+	if _audio_preview == null or _active_def == null:
+		return
+	_sound_preview_time = 1.65
 
 func apply_customization_preview(data: Dictionary) -> void:
 	if _preview_instance == null or _active_def == null:
@@ -140,6 +180,12 @@ func apply_customization_preview(data: Dictionary) -> void:
 	var clearcoat := float(data.get("clearcoat", 0.88))
 	var wheel_col := Color(float(data.get("wheel_r", 0.82)), float(data.get("wheel_g", 0.84)), float(data.get("wheel_b", 0.86))) if bool(data.get("wheel_custom", false)) else Color(-1, 0, 0)
 	var int_col := Color(float(data.get("interior_r", 0.75)), float(data.get("interior_g", 0.72)), float(data.get("interior_b", 0.68))) if bool(data.get("interior_custom", false)) else Color(-1, 0, 0)
+	var cal_col := Color(float(data.get("caliper_r", 0.85)), float(data.get("caliper_g", 0.14)), float(data.get("caliper_b", 0.12))) if bool(data.get("caliper_custom", false)) else Color(-1, 0, 0)
+	var tint_alpha := clampf(float(data.get("window_tint", 0.22)), 0.14, 0.82)
+	var tint_shade := clampf(0.75 - (tint_alpha - 0.22) * 0.85, 0.12, 0.80)
+	_preview_instance.position.y = clampf(float(data.get("ride_height_offset", 0.0)), -0.04, 0.06)
+	if _plate_label != null:
+		_plate_label.text = String(data.get("license_plate", "MH 12 AX 2026"))
 
 	var stack: Array[Node] = [_preview_instance]
 	while not stack.is_empty():
@@ -164,7 +210,7 @@ func apply_customization_preview(data: Dictionary) -> void:
 					elif "glass" in nm or "window" in nm or "windshield" in nm:
 						var g := m.duplicate() as StandardMaterial3D
 						g.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-						g.albedo_color = Color(0.72, 0.84, 0.92, 0.24)
+						g.albedo_color = Color(tint_shade * 0.88, tint_shade * 0.96, tint_shade, tint_alpha)
 						g.roughness = 0.08
 						mi.set_surface_override_material(s, g)
 					elif wheel_col.r >= 0.0 and ("alloy" in nm or "steel" in nm or "wheel" in nm) and not "paint" in nm:
@@ -173,6 +219,12 @@ func apply_customization_preview(data: Dictionary) -> void:
 						w.metallic = 0.88
 						w.roughness = 0.22
 						mi.set_surface_override_material(s, w)
+					elif cal_col.r >= 0.0 and "caliper" in nm:
+						var cp := m.duplicate() as StandardMaterial3D
+						cp.albedo_color = cal_col
+						cp.metallic = 0.45
+						cp.roughness = 0.32
+						mi.set_surface_override_material(s, cp)
 					elif int_col.r >= 0.0 and ("seat" in nm or "interior" in nm):
 						var it := m.duplicate() as StandardMaterial3D
 						it.albedo_color = int_col
@@ -205,9 +257,11 @@ func set_preset(preset_name: String) -> void:
 			_target = Vector3(0.0, 0.72, 0.0)
 		"cockpit":
 			if _active_def != null:
+				_camera.h_offset = 0.0
 				_camera.position = _active_def.driver_eye_position
 				_camera.rotation = Vector3(-0.08, 0.0, 0.0)
 			return
+	_camera.h_offset = -0.85
 	_update_camera()
 
 func set_doors_open(open: bool) -> void:
@@ -246,6 +300,15 @@ func _process(delta: float) -> void:
 	if visible and not _cockpit_mode and not _dragging and _preview_root != null:
 		_yaw += delta * 0.16
 		_update_camera()
+	if _audio_preview != null and _active_def != null:
+		if _sound_preview_time > 0.0:
+			_sound_preview_time = maxf(_sound_preview_time - delta, 0.0)
+			var norm := 1.0 - (_sound_preview_time / 1.65)
+			var rev_frac := sin(norm * PI)
+			var target_rpm := lerpf(_active_def.engine_idle_rpm, _active_def.engine_redline_rpm * 0.88, rev_frac)
+			_audio_preview.set_vehicle_state(target_rpm, 0.85 if norm < 0.72 else 0.1, rev_frac * 28.0 if _active_def.electric_motor else 0.0, 1, true, false, false, false, false)
+		else:
+			_audio_preview.set_vehicle_state(_active_def.engine_idle_rpm, 0.0, 0.0, 1, false, false, false, false, false)
 
 func _update_camera() -> void:
 	if _camera == null or _cockpit_mode or not _camera.is_inside_tree():

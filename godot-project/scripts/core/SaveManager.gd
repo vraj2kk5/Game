@@ -4,7 +4,7 @@ extends Node
 const SAVE_PATH := "user://apex_horizon_save.json"
 const TEMP_PATH := "user://apex_horizon_save.tmp.json"
 const BACKUP_PATH := "user://apex_horizon_save.bak.json"
-const SAVE_VERSION := 2
+const SAVE_VERSION := 3
 
 static func save_state(data: Dictionary) -> bool:
 	var payload := data.duplicate(true)
@@ -72,5 +72,16 @@ static func _migrate(data: Dictionary) -> Dictionary:
 			out["customizations"] = {}
 		if not out.has("settings") or not (out["settings"] is Dictionary):
 			out["settings"] = {}
-		out["version"] = SAVE_VERSION
+	if ver < 3:
+		if not out.has("credits"):
+			out["credits"] = 250000
+		if not out.has("sandbox_mode"):
+			out["sandbox_mode"] = true
+		if not out.has("owned_vehicles") or not (out["owned_vehicles"] is Array):
+			out["owned_vehicles"] = ["sports_coupe72", "suv90", "everyday_evsedan24"]
+		if not out.has("keybinds") or not (out["keybinds"] is Dictionary):
+			out["keybinds"] = {}
+		if not out.has("discovered_pois") or not (out["discovered_pois"] is Dictionary):
+			out["discovered_pois"] = {}
+	out["version"] = SAVE_VERSION
 	return out
