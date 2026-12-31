@@ -1,0 +1,55 @@
+[gd_resource type="Resource" script_class="VehicleDefinition" load_steps=4 format=3]
+
+[ext_resource type="Script" path="res://scripts/vehicles/VehicleDefinition.gd" id="1_script"]
+[ext_resource type="PackedScene" path="res://assets/vehicles/catalog/altria_turbo.glb" id="2_exterior"]
+
+[sub_resource type="Curve" id="Curve_torque"]
+min_value = 0.5
+max_value = 1.0
+_data = [Vector2(0, 0.62), 0.0, 0.0, 0, 0, Vector2(0.28, 0.92), 0.0, 0.0, 0, 0, Vector2(0.55, 1), 0.0, 0.0, 0, 0, Vector2(0.80, 0.88), 0.0, 0.0, 0, 0, Vector2(1, 0.65), 0.0, 0.0, 0, 0]
+point_count = 5
+
+[resource]
+script = ExtResource("1_script")
+identifier = &"altria_turbo"
+display_name = "Altria Touring Hatch"
+exterior_scene = ExtResource("2_exterior")
+model_prefix = &"altria_turbo"
+dimensions_m = Vector3(1.8, 1.49, 3.96)
+mass_kg = 1140.0
+wheelbase_m = 2.52
+track_width_m = 1.512
+wheel_radius_m = 0.31
+drivetrain = 0
+suspension_stiffness = 35.0
+suspension_travel_m = 0.19
+damping_compression = 0.36
+damping_relaxation = 0.52
+tire_friction_slip = 1.38
+service_brake_force = 30.8
+handbrake_force = 36.5
+rolling_resistance = 0.015
+drag_coefficient = 0.33
+frontal_area_m2 = 2.2
+engine_idle_rpm = 800.0
+engine_redline_rpm = 6400.0
+peak_torque_nm = 195.0
+forward_gear_ratios = PackedFloat32Array(3.48, 2.08, 1.4, 1.0, 0.8)
+reverse_gear_ratio = 3.2
+final_drive_ratio = 3.73
+drivetrain_efficiency = 0.88
+torque_curve = SubResource("Curve_torque")
+automatic_transmission = true
+manual_transmission_available = true
+driver_eye_position = Vector3(-0.36, 1.153, 0.14)
+steering_node_suffix = &"steering"
+steering_axis = Vector3(0, 1, 0)
+steering_turns_lock_to_lock = 3.2
+speed_needle_suffix = &"needle.speed"
+needle_axis = Vector3(0, 1, 0)
+speedometer_max_kmh = 220.0
+interior_node_suffix = &"body"
+engine_cylinders = 4
+electric_motor = false
+engine_audio_frequency_scale = 1.02
+customizable_material_slots = PackedStringArray("altria_turbo.paint")
