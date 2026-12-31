@@ -13,6 +13,8 @@
 ## Verification status
 - Godot 4.5: launched successfully with GTX 1650 Compatibility rendering.
 - Headless runtime: 300-frame scene validation passed.
+- Refactored scene: headless runtime passed after architecture refactor.
+- Capture behavior: automatic cockpit switching removed; screenshots require `--capture-screenshots`.
 - Legacy Three.js tests: 10/10 passing.
 - Legacy production build: passing.
 - Windows native export: blocked by export-template download size/time in this environment.

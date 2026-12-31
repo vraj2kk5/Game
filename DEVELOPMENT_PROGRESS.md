@@ -39,6 +39,15 @@
 - Vehicle 3D meshes are procedural parametric models (zero paid/pirated external `.glb` assets); custom `.glb` models can be plugged into `VehicleBuilder.ts` if desired.
 - Windows `.exe` packaging (`npm run build:win`) is configured via `electron-builder.yml` and ready to run on Windows 11.
 
+## Godot Realism Overhaul (Started)
+- [x] Created `godot-realism-overhaul` branch.
+- [x] Replaced the monolithic scene entry with modular core, world, vehicle, camera and HUD scripts.
+- [x] Removed automatic cockpit switching; capture requires `--capture-screenshots`.
+- [x] Replaced generic `ui_*` vehicle controls with dedicated InputMap actions.
+- [x] Added resource validation and asset integrity tooling.
+- [x] Verified the native scene with 300-frame headless startup and live GUI launch.
+- [ ] Final realistic vehicle cockpit, PBR materials, spline road and terrain remain incomplete.
+
 ## Phase 8-9 Verification Pass (2026-12-31)
 - [x] Fixed Vitest jsdom storage setup; baseline suite restored to 10/10 passing.
 - [x] Verified remote HEAD is `2540f6cd3f36cff78041605eda4d6624e99eae41`.

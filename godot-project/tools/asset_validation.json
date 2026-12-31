@@ -1,0 +1,96 @@
+{
+  "asset_count": 13,
+  "assets": [
+    {
+      "path": "assets/environment/building-a.glb",
+      "size": 98604,
+      "sha256": "49f32e20b9dcd24b1c8f6d6488807b8c8cb684cbb595bfb0bb36ad903e470faa",
+      "extension": ".glb",
+      "valid": true
+    },
+    {
+      "path": "assets/environment/building-b.glb",
+      "size": 146720,
+      "sha256": "a964a10c51bb334be677657fd8fa483531974dd15b4243575990192818e2300e",
+      "extension": ".glb",
+      "valid": true
+    },
+    {
+      "path": "assets/environment/building-c.glb",
+      "size": 99592,
+      "sha256": "86a69f30f1a09461283e158514945ae5cc9d56357b0ddc83a9a3f0eecd113591",
+      "extension": ".glb",
+      "valid": true
+    },
+    {
+      "path": "assets/environment/road-bend.glb",
+      "size": 20184,
+      "sha256": "5ec9dab26d77510e77969fa3e1fad060190c63b1529a961cb2b7076cdde2b0cf",
+      "extension": ".glb",
+      "valid": true
+    },
+    {
+      "path": "assets/environment/road-crossroad.glb",
+      "size": 10100,
+      "sha256": "26de3ec9c54f909331ff071060310f6b9e454c4ed3213394b7b52352ce2a45f9",
+      "extension": ".glb",
+      "valid": true
+    },
+    {
+      "path": "assets/environment/road-straight.glb",
+      "size": 5264,
+      "sha256": "c3d524d39ff60ae4ca418aa99e83af25ee87ddbdc3c1a021774f30314bf73ca4",
+      "extension": ".glb",
+      "valid": true
+    },
+    {
+      "path": "assets/environment/streetlight.glb",
+      "size": 9216,
+      "sha256": "ad55001503635f40d996a65a3d8bc1926c40f5f17c3eeb300088d05a7ae11174",
+      "extension": ".glb",
+      "valid": true
+    },
+    {
+      "path": "assets/environment/Textures/colormap-suburban.png",
+      "size": 11784,
+      "sha256": "9b5de86078c25ef02351a80d35ff3c978693a1044565b73eedd9ae9b5b80665d",
+      "extension": ".png",
+      "valid": true
+    },
+    {
+      "path": "assets/environment/Textures/colormap.png",
+      "size": 11784,
+      "sha256": "9b5de86078c25ef02351a80d35ff3c978693a1044565b73eedd9ae9b5b80665d",
+      "extension": ".png",
+      "valid": true
+    },
+    {
+      "path": "assets/environment/tree.glb",
+      "size": 5812,
+      "sha256": "16d1f95c149bc727a953a473cf20bf21de9bf1a88747c4f9d2eeb4ac7d43e291",
+      "extension": ".glb",
+      "valid": true
+    },
+    {
+      "path": "assets/vehicles/everyday.glb",
+      "size": 659920,
+      "sha256": "0392d1fccdf581e1c2546883797cb238830d9970bd578074f8f6dfec56d25fcc",
+      "extension": ".glb",
+      "valid": true
+    },
+    {
+      "path": "assets/vehicles/sports_uncompressed.glb",
+      "size": 13027692,
+      "sha256": "9c5161a28eb200b9ac62cd4bc22f7970c9c321735cb216875e00af0c8729c500",
+      "extension": ".glb",
+      "valid": true
+    },
+    {
+      "path": "assets/vehicles/suv.glb",
+      "size": 699132,
+      "sha256": "2426ff58aa28307df30eca8156ff637d846e3a687de178faebf495ee69f11134",
+      "extension": ".glb",
+      "valid": true
+    }
+  ]
+}
