@@ -6,6 +6,10 @@ var vehicle: VehicleController
 var chase: Camera3D
 var _cameras: Dictionary = {}
 var mode := "chase"
+var _cockpit_yaw := 0.0
+var _cockpit_pitch := 0.0
+var _seat_offset := Vector3.ZERO
+var _mouse_look_held := false
 
 func bind(target: VehicleController) -> void:
 	vehicle = target
@@ -55,12 +59,38 @@ func set_mode(next_mode: String) -> void:
 	vehicle.set_cabin_audio_mode(mode == "cockpit")
 
 func _input(event: InputEvent) -> void:
+	if event is InputEventMouseButton and event.button_index == MOUSE_BUTTON_RIGHT:
+		_mouse_look_held = event.pressed
+	elif event is InputEventMouseMotion and _mouse_look_held and mode == "cockpit":
+		_cockpit_yaw = clampf(_cockpit_yaw - event.relative.x * 0.004, deg_to_rad(-75.0), deg_to_rad(75.0))
+		_cockpit_pitch = clampf(_cockpit_pitch - event.relative.y * 0.004, deg_to_rad(-35.0), deg_to_rad(35.0))
+	elif event is InputEventKey and event.pressed and not event.echo and mode == "cockpit":
+		if event.keycode == KEY_BRACKETLEFT:
+			_seat_offset.z = clampf(_seat_offset.z - 0.03, -0.18, 0.18)
+		elif event.keycode == KEY_BRACKETRIGHT:
+			_seat_offset.z = clampf(_seat_offset.z + 0.03, -0.18, 0.18)
+		elif event.keycode == KEY_PAGEUP:
+			_seat_offset.y = clampf(_seat_offset.y + 0.025, -0.1, 0.12)
+		elif event.keycode == KEY_PAGEDOWN:
+			_seat_offset.y = clampf(_seat_offset.y - 0.025, -0.1, 0.12)
+		elif event.keycode == KEY_HOME:
+			_cockpit_yaw = 0.0
+			_cockpit_pitch = 0.0
+			_seat_offset = Vector3.ZERO
 	if event.is_action_pressed("camera_next"):
 		var next_index := (CAMERA_MODES.find(StringName(mode)) + 1) % CAMERA_MODES.size()
 		set_mode(String(CAMERA_MODES[next_index]))
 
 func _process(delta: float) -> void:
-	if vehicle == null or mode != "chase":
+	if vehicle == null:
+		return
+	if mode == "cockpit":
+		var cockpit_cam := _cameras.get(&"cockpit") as Camera3D
+		if cockpit_cam != null:
+			cockpit_cam.position = _seat_offset
+			cockpit_cam.rotation = Vector3(_cockpit_pitch, _cockpit_yaw, 0.0)
+		return
+	if mode != "chase":
 		return
 	var chase_anchor := vehicle.get_camera_anchor(&"chase")
 	if chase_anchor == null:

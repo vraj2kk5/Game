@@ -468,6 +468,23 @@ func _ensure_mirror_rig() -> void:
 	_mirror_material.albedo_texture = _mirror_viewport.get_texture()
 	_mirror_material.uv1_scale = Vector3(-1.0, 1.0, 1.0)
 
+	var cabin_light := OmniLight3D.new()
+	cabin_light.name = "CockpitAmbientLight"
+	cabin_light.light_color = Color(1.0, 0.88, 0.72)
+	cabin_light.light_energy = 0.28
+	cabin_light.omni_range = 1.4
+	cabin_light.position = Vector3(0.0, definition.dimensions_m.y * 0.76, -0.1)
+	add_child(cabin_light)
+
+	var mirror_quad := MeshInstance3D.new()
+	mirror_quad.name = "RearMirrorGlass"
+	var quad := QuadMesh.new()
+	quad.size = Vector2(0.18, 0.052)
+	mirror_quad.mesh = quad
+	mirror_quad.material_override = _mirror_material
+	mirror_quad.position = Vector3(0.0, definition.dimensions_m.y * 0.74, -0.34)
+	add_child(mirror_quad)
+
 func _prepare_paint_materials(parent: Node) -> void:
 	_ensure_mirror_rig()
 	if parent is MeshInstance3D:
