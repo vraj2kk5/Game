@@ -6,13 +6,15 @@ const ROUTE_STEP := 20.0
 const ROAD_TERRAIN_CLEARANCE := 0.85
 const ROAD_HALF_WIDTH := 3.55
 const SHOULDER_WIDTH := 1.8
-const TERRAIN_HALF_WIDTH := 420.0
-const TERRAIN_HALF_LENGTH := 2200.0
-const TERRAIN_STEP := 20.0
+const TERRAIN_HALF_WIDTH := 1040.0
+const TERRAIN_HALF_LENGTH := 2300.0
+const TERRAIN_STEP := 22.0
 const ROAD_SAMPLE_STEP := 4.0
 
 var route: Curve3D
 var auxiliary_routes: Array[Curve3D] = []
+var expansion_routes: Array[Dictionary] = []
+var pois: Array[Dictionary] = []
 var terrain_noise := FastNoiseLite.new()
 var ridge_noise := FastNoiseLite.new()
 enum TimeOfDay { SUNRISE, MORNING, AFTERNOON, SUNSET, NIGHT }
@@ -25,20 +27,43 @@ var day_sky: Sky
 var night_sky: Sky
 var _asphalt_materials: Array[StandardMaterial3D] = []
 var _night_lights: Array[Light3D] = []
+var _stream_groups: Array[Dictionary] = []
 var _road_wetness := 0.0
-var _corridor_samples: PackedVector3Array = PackedVector3Array()
+var _corridor_grid: Dictionary = {}
 
 func build() -> void:
 	_build_environment()
 	_build_route()
+	_prepare_auxiliary_curves()
+	_prepare_expansion_curves()
 	_cache_corridor_samples()
 	_build_terrain()
 	_build_road()
 	_build_intersections()
+	_build_expansion_roads()
 	_build_settlement()
 	_build_indian_landmarks()
 	_build_roadside_foliage()
 	_build_reflection_probe()
+
+func get_total_network_length_m() -> float:
+	var total := route.get_baked_length() if route != null else 0.0
+	for aux in auxiliary_routes:
+		total += aux.get_baked_length()
+	for ex in expansion_routes:
+		total += (ex["curve"] as Curve3D).get_baked_length()
+	return total
+
+func get_pois() -> Array[Dictionary]:
+	return pois
+
+func update_streaming(player_pos: Vector3) -> void:
+	for g in _stream_groups:
+		var node := g["node"] as Node3D
+		if node == null or not is_instance_valid(node):
+			continue
+		var c: Vector3 = g["center"]
+		node.visible = player_pos.distance_squared_to(c) <= 1350.0 * 1350.0
 
 func get_start_position() -> Vector3:
 	return route.sample_baked(ROUTE_LENGTH * 0.5, true)
@@ -208,42 +233,145 @@ func set_road_wetness(wetness: float) -> void:
 func _terrain_height(x: float, z: float) -> float:
 	return terrain_noise.get_noise_2d(x, z) * 32.0 + ridge_noise.get_noise_2d(x, z) * 10.0
 
+func _prepare_auxiliary_curves() -> void:
+	auxiliary_routes.clear()
+	for station: float in [1100.0, 2920.0]:
+		var center: Vector3 = route.sample_baked(station, true)
+		var tangent := _curve_tangent(route, station)
+		var side := Vector3(-tangent.z, 0.0, tangent.x).normalized()
+		var branch := Curve3D.new()
+		branch.bake_interval = 2.0
+		var branch_points: Array[Vector3] = []
+		var lateral := -180.0
+		while lateral <= 180.0:
+			var position: Vector3 = center + side * lateral
+			position.y = center.y if is_zero_approx(lateral) else _terrain_height(position.x, position.z) + ROAD_TERRAIN_CLEARANCE
+			branch_points.append(position)
+			lateral += 20.0
+		for index in range(branch_points.size()):
+			var tangent_vector: Vector3
+			if index == 0:
+				tangent_vector = branch_points[1] - branch_points[0]
+			elif index == branch_points.size() - 1:
+				tangent_vector = branch_points[index] - branch_points[index - 1]
+			else:
+				tangent_vector = (branch_points[index + 1] - branch_points[index - 1]) * 0.5
+			branch.add_point(branch_points[index], -tangent_vector / 3.0, tangent_vector / 3.0)
+		auxiliary_routes.append(branch)
+	var connector := Curve3D.new()
+	connector.bake_interval = 2.0
+	var connector_points: Array[Vector3] = []
+	var station := 1100.0
+	while station < 2920.0:
+		connector_points.append(_side_road_point(route, station, 180.0))
+		station += 20.0
+	connector_points.append(_side_road_point(route, 2920.0, 180.0))
+	for index in range(connector_points.size()):
+		var tangent_vector: Vector3
+		if index == 0:
+			tangent_vector = connector_points[1] - connector_points[0]
+		elif index == connector_points.size() - 1:
+			tangent_vector = connector_points[index] - connector_points[index - 1]
+		else:
+			tangent_vector = (connector_points[index + 1] - connector_points[index - 1]) * 0.5
+		connector.add_point(connector_points[index], -tangent_vector / 3.0, tangent_vector / 3.0)
+	auxiliary_routes.append(connector)
+
+func _prepare_expansion_curves() -> void:
+	expansion_routes.clear()
+	var specs := [
+		{"name": "WesternCityLoop", "d0": 750.0, "d1": 3150.0, "lat_peak": -480.0, "elev": 4.0},
+		{"name": "MountainHairpinPass", "d0": 620.0, "d1": 3450.0, "lat_peak": -880.0, "elev": 22.0},
+		{"name": "IndustrialCargoLoop", "d0": 950.0, "d1": 3080.0, "lat_peak": 560.0, "elev": 0.0},
+		{"name": "VillageCountrysideRing", "d0": 420.0, "d1": 3580.0, "lat_peak": 340.0, "elev": 3.0},
+		{"name": "CoastalOuterBypass", "d0": 320.0, "d1": 3760.0, "lat_peak": 920.0, "elev": 2.0},
+		{"name": "HighlandForestCircuit", "d0": 380.0, "d1": 3680.0, "lat_peak": -680.0, "elev": 14.0},
+	]
+	for spec in specs:
+		var c := Curve3D.new()
+		c.bake_interval = 4.0
+		var d0: float = spec["d0"]
+		var d1: float = spec["d1"]
+		var lat_peak: float = spec["lat_peak"]
+		var elev: float = spec["elev"]
+		var pts: Array[Vector3] = []
+		var steps := 44
+		for s in range(steps + 1):
+			var u := float(s) / float(steps)
+			var d := lerpf(d0, d1, u)
+			var pt := route.sample_baked(d, true)
+			var tan := _route_tangent(d)
+			var side := Vector3(-tan.z, 0.0, tan.x).normalized()
+			var profile := sin(u * PI)
+			var wiggle := sin(u * TAU * 2.5) * 80.0 * profile
+			var lateral := lat_peak * profile + wiggle
+			var pos := pt + side * lateral
+			if absf(lateral) < 1.0:
+				pos.y = pt.y
+			else:
+				pos.y = _terrain_height(pos.x, pos.z) + ROAD_TERRAIN_CLEARANCE + elev * profile
+			pts.append(pos)
+		for i in range(pts.size()):
+			var tv: Vector3
+			if i == 0:
+				tv = pts[1] - pts[0]
+			elif i == pts.size() - 1:
+				tv = pts[i] - pts[i - 1]
+			else:
+				tv = (pts[i + 1] - pts[i - 1]) * 0.5
+			c.add_point(pts[i], -tv / 3.0, tv / 3.0)
+		expansion_routes.append({"name": spec["name"], "curve": c})
+
 func _cache_corridor_samples() -> void:
-	_corridor_samples.clear()
-	if route == null:
-		return
-	var len := route.get_baked_length()
-	var d := 0.0
-	while d <= len:
-		_corridor_samples.append(route.sample_baked(d, true))
-		d += 12.0
+	_corridor_grid.clear()
+	var curves: Array[Curve3D] = []
+	if route != null:
+		curves.append(route)
+	for aux in auxiliary_routes:
+		curves.append(aux)
+	for ex in expansion_routes:
+		curves.append(ex["curve"] as Curve3D)
+	for c in curves:
+		var len := c.get_baked_length()
+		var d := 0.0
+		while d <= len:
+			var pt := c.sample_baked(d, true)
+			var cell := Vector2i(int(floor(pt.x / 64.0)), int(floor(pt.z / 64.0)))
+			if not _corridor_grid.has(cell):
+				_corridor_grid[cell] = PackedVector3Array()
+			var arr: PackedVector3Array = _corridor_grid[cell]
+			arr.append(pt)
+			_corridor_grid[cell] = arr
+			d += 14.0
 
 func _graded_terrain_height(x: float, z: float) -> float:
 	var base := _terrain_height(x, z)
-	if _corridor_samples.is_empty():
+	if _corridor_grid.is_empty():
 		return base
-	# Rapid bounding test: main road X spans ~[-60, 60]
-	if absf(x) > 95.0:
-		return base
+	var cx := int(floor(x / 64.0))
+	var cz := int(floor(z / 64.0))
 	var best_d2 := 1e12
 	var best_y := base
-	for pt in _corridor_samples:
-		var dz := pt.z - z
-		if absf(dz) > 36.0:
-			continue
-		var dx := pt.x - x
-		var d2 := dx * dx + dz * dz
-		if d2 < best_d2:
-			best_d2 = d2
-			best_y = pt.y
-	if best_d2 > 34.0 * 34.0:
+	for ox in [-1, 0, 1]:
+		for oz in [-1, 0, 1]:
+			var cell := Vector2i(cx + ox, cz + oz)
+			if not _corridor_grid.has(cell):
+				continue
+			var pts: PackedVector3Array = _corridor_grid[cell]
+			for pt in pts:
+				var dx := pt.x - x
+				var dz := pt.z - z
+				var d2 := dx * dx + dz * dz
+				if d2 < best_d2:
+					best_d2 = d2
+					best_y = pt.y
+	if best_d2 > 42.0 * 42.0:
 		return base
 	var dist := sqrt(best_d2)
-	var bed_y := minf(base, best_y - 0.90)
-	# Add natural flanking rock/earth slopes alongside the tunnel portals (d=2150..2270, x outside corridor)
-	if dist <= 16.0:
+	var bed_y := minf(base, best_y - 1.45)
+	if dist <= 22.0:
 		return bed_y
-	var t := smoothstep(16.0, 38.0, dist)
+	var t := smoothstep(22.0, 42.0, dist)
 	return lerpf(bed_y, base, t)
 
 func _build_terrain() -> void:
@@ -553,32 +681,11 @@ func _build_tunnel_and_bridge(parent: Node3D) -> void:
 func _build_intersections() -> void:
 	var road_root := get_node("SplineRoad")
 	var main_route := route
-	auxiliary_routes.clear()
-	for station: float in [1100.0, 2920.0]:
-		var center: Vector3 = main_route.sample_baked(station, true)
-		var tangent := _curve_tangent(main_route, station)
-		var side := Vector3(-tangent.z, 0.0, tangent.x).normalized()
-		var branch := Curve3D.new()
-		branch.bake_interval = 2.0
-		var branch_points: Array[Vector3] = []
-		var lateral := -180.0
-		while lateral <= 180.0:
-			var position: Vector3 = center + side * lateral
-			position.y = center.y if is_zero_approx(lateral) else _terrain_height(position.x, position.z) + ROAD_TERRAIN_CLEARANCE
-			branch_points.append(position)
-			lateral += 20.0
-		for index in range(branch_points.size()):
-			var tangent_vector: Vector3
-			if index == 0:
-				tangent_vector = branch_points[1] - branch_points[0]
-			elif index == branch_points.size() - 1:
-				tangent_vector = branch_points[index] - branch_points[index - 1]
-			else:
-				tangent_vector = (branch_points[index + 1] - branch_points[index - 1]) * 0.5
-			branch.add_point(branch_points[index], -tangent_vector / 3.0, tangent_vector / 3.0)
-		auxiliary_routes.append(branch)
+	var stations := [1100.0, 2920.0]
+	for idx in range(stations.size()):
+		var branch := auxiliary_routes[idx]
 		route = branch
-		var junction_name := "Intersection_%d" % int(station)
+		var junction_name := "Intersection_%d" % int(stations[idx])
 		var branch_path := Path3D.new()
 		branch_path.name = junction_name + "_Path"
 		branch_path.curve = branch
@@ -589,25 +696,7 @@ func _build_intersections() -> void:
 		_add_road_line(road_root, -ROAD_HALF_WIDTH + 0.18, 0.075, Color(0.90, 0.90, 0.85), 0.0, branch.get_baked_length(), junction_name + "_EdgeLeft")
 		_add_road_line(road_root, ROAD_HALF_WIDTH - 0.18, 0.075, Color(0.90, 0.90, 0.85), 0.0, branch.get_baked_length(), junction_name + "_EdgeRight")
 
-	var connector := Curve3D.new()
-	connector.bake_interval = 2.0
-	var connector_points: Array[Vector3] = []
-	var station := 1100.0
-	while station < 2920.0:
-		connector_points.append(_side_road_point(main_route, station, 180.0))
-		station += 20.0
-	connector_points.append(_side_road_point(main_route, 2920.0, 180.0))
-	for index in range(connector_points.size()):
-		var tangent_vector: Vector3
-		if index == 0:
-			tangent_vector = connector_points[1] - connector_points[0]
-		elif index == connector_points.size() - 1:
-			tangent_vector = connector_points[index] - connector_points[index - 1]
-		else:
-			tangent_vector = (connector_points[index + 1] - connector_points[index - 1]) * 0.5
-		connector.add_point(connector_points[index], -tangent_vector / 3.0, tangent_vector / 3.0)
-
-	auxiliary_routes.append(connector)
+	var connector := auxiliary_routes[2]
 	var connector_path := Path3D.new()
 	connector_path.name = "SideRoadConnector_Path"
 	connector_path.curve = connector
@@ -620,6 +709,28 @@ func _build_intersections() -> void:
 	_add_road_line(road_root, -ROAD_HALF_WIDTH + 0.18, 0.075, Color(0.90, 0.90, 0.85), 0.0, connector_length, "SideRoadEdgeLeft")
 	_add_road_line(road_root, ROAD_HALF_WIDTH - 0.18, 0.075, Color(0.90, 0.90, 0.85), 0.0, connector_length, "SideRoadEdgeRight")
 	_add_road_line(road_root, 0.0, 0.055, Color(0.92, 0.92, 0.89), 4.0, connector_length, "SideRoadCenterline")
+	route = main_route
+
+func _build_expansion_roads() -> void:
+	if expansion_routes.is_empty():
+		return
+	var road_root := get_node("SplineRoad")
+	var main_route := route
+	for ex in expansion_routes:
+		var nm: String = ex["name"]
+		var c := ex["curve"] as Curve3D
+		route = c
+		var pnode := Path3D.new()
+		pnode.name = nm + "_Path"
+		pnode.curve = c
+		road_root.add_child(pnode)
+		var rlen := c.get_baked_length()
+		_add_road_surface(road_root, -ROAD_HALF_WIDTH, ROAD_HALF_WIDTH, _asphalt_material(), nm + "_Road", true)
+		_add_road_surface(road_root, -(ROAD_HALF_WIDTH + SHOULDER_WIDTH), -ROAD_HALF_WIDTH, _shoulder_material(), nm + "_ShoulderL", true)
+		_add_road_surface(road_root, ROAD_HALF_WIDTH, ROAD_HALF_WIDTH + SHOULDER_WIDTH, _shoulder_material(), nm + "_ShoulderR", true)
+		_add_road_line(road_root, 0.0, 0.055, Color(0.92, 0.92, 0.89), 4.0, rlen, nm + "_Center")
+		var mid_pt := c.sample_baked(rlen * 0.5, true)
+		pois.append({"name": nm.replace("_", " "), "type": "route", "position": mid_pt})
 	route = main_route
 
 func _side_road_point(main_route: Curve3D, distance: float, lateral_offset: float) -> Vector3:
@@ -686,6 +797,7 @@ func _build_indian_landmarks() -> void:
 		pump.position = loc
 		pump.basis = Basis.looking_at(p_tan, Vector3.UP)
 		landmarks.add_child(pump)
+		pois.append({"name": "Indian Petrol Station", "type": "fuel", "position": loc})
 
 		var pump_light := OmniLight3D.new()
 		pump_light.light_color = Color(1.0, 0.94, 0.85)
@@ -710,6 +822,7 @@ func _build_indian_landmarks() -> void:
 		ev_hub.position = eloc
 		ev_hub.basis = Basis.looking_at(e_tan, Vector3.UP)
 		landmarks.add_child(ev_hub)
+		pois.append({"name": "EV Fast-Charge Hub", "type": "ev", "position": eloc})
 
 		var ev_light := OmniLight3D.new()
 		ev_light.light_color = Color(0.55, 1.0, 0.88)
@@ -731,6 +844,11 @@ func _build_indian_landmarks() -> void:
 			gantry.position = gp
 			gantry.basis = Basis.looking_at(gt, Vector3.UP)
 			landmarks.add_child(gantry)
+
+	# 3b. Register major navigation & service POIs across world
+	pois.append({"name": "Highway Service Center", "type": "garage", "position": route.sample_baked(1310.0, true)})
+	pois.append({"name": "Southern Village Plaza", "type": "village", "position": route.sample_baked(840.0, true)})
+	pois.append({"name": "Northern City Terminal", "type": "city", "position": route.sample_baked(3080.0, true)})
 
 	# 4. Expressway & Urban Streetlights with Night Illumination
 	var pole_mesh := CylinderMesh.new()
@@ -869,6 +987,7 @@ func _add_multimesh(node_name: String, mesh: Mesh, transforms: Array[Transform3D
 	var mmi := MultiMeshInstance3D.new()
 	mmi.name = node_name
 	mmi.multimesh = mm
+	mmi.visibility_range_end = 920.0
 	add_child(mmi)
 
 func _build_reflection_probe() -> void:

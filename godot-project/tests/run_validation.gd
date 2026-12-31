@@ -122,6 +122,15 @@ func validate_generated_world() -> void:
 	print("AUXILIARY_ROAD_COLLISION_SAMPLES: ", auxiliary_collision_samples)
 	print("DRIVABLE_NETWORK_LENGTH_M: ", road_network_length)
 	check(road_network_length >= 5000.0, "Connected drivable road network is shorter than 5 km.")
+	var expansion_samples := 0
+	for ex in world_builder.expansion_routes:
+		var ec := ex["curve"] as Curve3D
+		var scount := _validate_curve_road_collisions(world_builder, ec, String(ex["name"]))
+		check(scount > 0, "Expansion route collision missing: " + String(ex["name"]))
+		expansion_samples += scount
+	var total_expanded_m: float = world_builder.get_total_network_length_m()
+	print("EXPANSION_ROAD_COLLISION_SAMPLES: ", expansion_samples, " TOTAL_EXPANDED_NETWORK_M: ", total_expanded_m)
+	check(total_expanded_m >= 25000.0 and world_builder.pois.size() >= 7, "Open-world expansion network (<25km) or POIs missing.")
 	var connector_path := road_root.get_node_or_null("SideRoadConnector_Path") as Path3D
 	var first_junction_path := road_root.get_node_or_null("Intersection_1100_Path") as Path3D
 	var second_junction_path := road_root.get_node_or_null("Intersection_2920_Path") as Path3D
