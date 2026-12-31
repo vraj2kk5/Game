@@ -457,6 +457,21 @@ func validate_phase1_lifecycle() -> void:
 
 	app.vehicle.apply_garage_tuning(1.2, 1.1, 1.15)
 	check(app.save_progress("test"), "Manual save failed.")
+
+	# Phase 4 traffic verification
+	var tm: TrafficManager = app.traffic
+	check(tm != null and tm._agents.size() >= 16, "TrafficManager pool missing.")
+	check(tm._signal_lights.size() == 4, "Traffic signals missing at intersections.")
+	for ag in tm._agents:
+		var b: AnimatableBody3D = ag["body"]
+		check(b.get_child_count() >= 2, "Traffic vehicle missing 3D model or collision shape.")
+		var lane_val := float(ag["lane"])
+		if float(ag["dir"]) > 0.0:
+			check(lane_val < 0.0, "Left-hand traffic rule violated for forward lane.")
+		else:
+			check(lane_val > 0.0, "Left-hand traffic rule violated for opposite lane.")
+	print("PHASE4_TRAFFIC_PASS: agents=%d signals=%d" % [tm._agents.size(), tm._signal_lights.size()])
+
 	app.queue_free()
 	await process_frame
 	await process_frame

@@ -18,6 +18,7 @@
 | Rock PBR maps (color, normal GL, roughness, AO, displacement) | `assets/materials/rock/` | https://ambientcg.com/view?id=Rock030 | ambientCG | CC0 1.0 / Public Domain | Attribution not required |
 | Daylight HDRI | `assets/environment/kloppenheim_06_puresky_1k.hdr` | https://polyhaven.com/a/kloppenheim_06_puresky | Poly Haven | CC0 1.0 | Attribution not required |
 | Blender-generated Indian environment & landmark GLBs | `assets/environment/generated/*.glb` | Generated via `tools/generate_environment_props.py` (Blender 4.5) | APEX HORIZON Project | CC0 1.0 | Original project assets |
+| Blender-generated Indian traffic vehicle GLBs | `assets/traffic/*.glb` | Generated via `tools/generate_traffic_vehicles.py` (Blender 4.5) | APEX HORIZON Project | CC0 1.0 | Original project assets |
 
 The three generated vehicle models were built from the pinned `blender-vehicles` source revision. The source generator is GPL-licensed; only its separately CC0-licensed exported models are included here, and no generator scripts are distributed. The original Three.js procedural project remains in the repository and on `legacy-threejs-phase-8-9`.
 
