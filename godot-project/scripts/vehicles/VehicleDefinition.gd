@@ -48,6 +48,11 @@ enum Drivetrain {
 @export var torque_curve: Curve
 @export var automatic_transmission := true
 @export var manual_transmission_available := true
+## Fraction of nominal peak torque available before turbo spool (1 = naturally aspirated).
+@export_range(0.4, 1.0) var off_boost_torque_fraction := 1.0
+@export_range(0.05, 3.0) var turbo_spool_seconds := 0.65
+## Approximate closed-throttle crankshaft drag, as fraction of peak torque.
+@export_range(0.0, 0.3) var engine_braking_fraction := 0.07
 
 @export_group("Cockpit and animation")
 @export var driver_eye_position := Vector3(-0.38, 1.2, 0.4)

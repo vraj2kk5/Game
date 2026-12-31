@@ -1,6 +1,7 @@
 extends VehicleBody3D
 class_name VehicleController
 
+const Powertrain = preload("res://scripts/vehicles/PowertrainMath.gd")
 const VehicleAudioControllerScript = preload("res://scripts/vehicles/VehicleAudioController.gd")
 const WHEEL_CORNERS := ["front.left", "front.right", "rear.left", "rear.right"]
 const DIRECTION_CHANGE_SPEED_MPS := 1.5
@@ -21,6 +22,8 @@ var _indicator_time := 0.0
 var _indicator_side := 0
 var _shift_cooldown := 0.0
 var _shift_event := false
+var _boost := 0.0
+var _stall_timer := 0.0
 var _is_reversing := false
 var _surface_wetness := 0.0
 var _audio_controller: Node
@@ -178,7 +181,10 @@ func build(world_builder: WorldBuilder = null, vehicle_definition: VehicleDefini
 	max_contacts_reported = 8
 	linear_damp = 0.025
 	angular_damp = 1.35
-	automatic_transmission = definition.automatic_transmission
+	automatic_transmission = definition.automatic_transmission or definition.electric_motor
+	cruise_rpm = 0.0 if definition.electric_motor else definition.engine_idle_rpm
+	_boost = 0.0
+	_stall_timer = 0.0
 
 	var collision := CollisionShape3D.new()
 	collision.name = "ChassisCollision"
@@ -438,6 +444,7 @@ func toggle_doors() -> void:
 
 func toggle_ignition() -> void:
 	ignition_on = not ignition_on
+	_stall_timer = 0.0
 	if not ignition_on:
 		engine_force = 0.0
 
@@ -465,17 +472,10 @@ func shift_down() -> void:
 		_shift_event = true
 
 func _physics_process(delta: float) -> void:
+	if not initialized or definition == null:
+		return
 	if _mirror_cam != null:
 		_mirror_cam.global_transform = global_transform * Transform3D(Basis.from_euler(Vector3(0.0, PI, 0.0)), Vector3(0.0, definition.dimensions_m.y * 0.78, 0.25))
-	var speed_mps := linear_velocity.length()
-	if speed_mps > 1.5:
-		var drag_force := -linear_velocity.normalized() * (0.42 * speed_mps * speed_mps)
-		apply_central_force(drag_force)
-		if _throttle < 0.05 and not _is_reversing and gear >= 1:
-			var engine_brake := -linear_velocity.normalized() * (180.0 * float(gear))
-			apply_central_force(engine_brake)
-	if not initialized:
-		return
 	if Input.is_action_just_pressed("ignition"):
 		toggle_ignition()
 	if Input.is_action_just_pressed("transmission_mode"):
@@ -532,7 +532,9 @@ func _physics_process(delta: float) -> void:
 	_throttle = move_toward(_throttle, throttle_input, delta * 2.4)
 	var speed_ratio := clampf(speed_mps() / 55.0, 0.0, 1.0)
 	var sens_mult := clampf(input_sensitivity, 0.45, 2.0) * _steer_sens_multiplier
-	var maximum_steer := lerpf(definition.maximum_steer_angle, definition.steering_at_speed, speed_ratio) * sens_mult
+	if driving_profile == DrivingProfile.REALISTIC:
+		sens_mult *= 0.85
+	var maximum_steer := minf(lerpf(definition.maximum_steer_angle, definition.steering_at_speed, speed_ratio) * sens_mult, definition.maximum_steer_angle)
 	_steering = move_toward(_steering, clampf(steer_input, -1.0, 1.0) * maximum_steer, delta * definition.steering_response * sens_mult)
 	steering = _steering
 
@@ -556,18 +558,24 @@ func _physics_process(delta: float) -> void:
 	brake = braking * definition.service_brake_force * wet_grip * _brake_multiplier * effective_brake_health
 	for wheel in _vehicle_wheels:
 		var rear_handbrake := handbrake * definition.handbrake_force * wet_grip * _brake_multiplier * effective_brake_health if not wheel.use_as_steering else 0.0
-		wheel.brake += rear_handbrake
+		wheel.brake = brake + rear_handbrake
 
 	_shift_cooldown = maxf(_shift_cooldown - delta, 0.0)
 	_update_transmission(delta, throttle_input)
-	if braking > 0.01 or not ignition_on:
+	_boost = Powertrain.boost_response(_boost, maxf(_throttle, reverse_input), cruise_rpm / maxf(definition.engine_redline_rpm, 1.0), delta, definition.turbo_spool_seconds)
+	if braking > 0.01 or handbrake > 0.1 or not ignition_on or (ownership_enabled and fuel_level <= 0.0):
 		engine_force = 0.0
 	elif _is_reversing:
 		engine_force = _calculate_engine_force(reverse_input, true) if reverse_input > 0.0 else 0.0
 	else:
 		engine_force = _calculate_engine_force(_throttle * (1.0 - _clutch_input), false)
+	# Explicitly reset wheel torque before per-wheel traction control.
+	for wheel in _vehicle_wheels:
+		if wheel.use_as_traction:
+			wheel.engine_force = engine_force
 	_apply_driving_assists(braking, handbrake)
 	_apply_road_loads()
+	_apply_engine_braking(braking, handbrake, delta)
 	_update_vehicle_lights(delta, braking)
 
 func _detect_road_surface(wet_grip: float) -> void:
@@ -614,48 +622,78 @@ func _apply_driving_assists(braking: float, handbrake: float) -> void:
 
 	if driving_profile == DrivingProfile.HARDCORE:
 		return
-	# TCS: trim wheel spin under hard acceleration on slippery gravel/wet
-	if assists_tcs and _throttle > 0.45 and min_skid < 0.72 and speed_mps() > 1.5 and engine_force != 0.0:
-		tcs_active = true
-		engine_force *= 0.72 if driving_profile == DrivingProfile.ARCADE else 0.85
-	# ABS: flag active modulation under heavy slip braking
-	if assists_abs and braking > 0.40 and min_skid < 0.55 and speed_mps() > 5.0:
-		abs_active = true
-	# ESC: subtle counter-yaw damping when sliding sideways
-	if assists_esc and absf(angular_velocity.y) > 1.25 and speed_mps() > 12.0:
+	# Modulate only driven wheels with poor grip. Keep non-driven wheels out of TCS.
+	if assists_tcs and absf(engine_force) > 1.0:
+		for wheel in _vehicle_wheels:
+			if wheel.use_as_traction and wheel.is_in_contact() and wheel.get_skidinfo() < 0.72:
+				tcs_active = true
+				wheel.engine_force = engine_force * lerpf(0.35, 1.0, clampf(wheel.get_skidinfo() / 0.72, 0.0, 1.0))
+	# ABS must actually reduce brake pressure; never release an intentional handbrake.
+	if assists_abs and braking > 0.40 and speed_mps() > 5.0:
+		for wheel in _vehicle_wheels:
+			if wheel.is_in_contact() and wheel.get_skidinfo() < 0.65 and (wheel.use_as_steering or handbrake < 0.1):
+				abs_active = true
+				wheel.brake *= Powertrain.abs_pressure_scale(wheel.get_skidinfo())
+	# ESC: oppose excessive yaw only while sliding, not ordinary cornering.
+	var local_velocity := global_transform.basis.inverse() * linear_velocity
+	var slip_angle := atan2(absf(local_velocity.x), maxf(absf(local_velocity.z), 0.1))
+	if assists_esc and slip_angle > 0.22 and absf(angular_velocity.y) > 0.65 and speed_mps() > 8.0:
 		esc_active = true
-		var yaw_damp := -angular_velocity.y * mass * (0.42 if driving_profile == DrivingProfile.ARCADE else 0.22)
+		var esc_gain := 0.42 if driving_profile == DrivingProfile.ARCADE else (0.14 if driving_profile == DrivingProfile.REALISTIC else 0.22)
+		var yaw_damp := -angular_velocity.y * mass * esc_gain
 		apply_torque(Vector3(0.0, yaw_damp, 0.0))
 
-func _calculate_engine_force(throttle: float, reversing: bool) -> float:
-	if definition == null or not ignition_on or throttle <= 0.0:
+func _total_drive_ratio(reversing: bool) -> float:
+	if definition == null or definition.forward_gear_ratios.is_empty():
 		return 0.0
-	var ratio := definition.reverse_gear_ratio if reversing else definition.forward_gear_ratios[clampi(gear - 1, 0, definition.forward_gear_ratios.size() - 1)]
-	var rpm_fraction := clampf(cruise_rpm / definition.engine_redline_rpm, 0.0, 1.0)
+	var ratio := definition.reverse_gear_ratio if reversing and not definition.electric_motor else definition.forward_gear_ratios[clampi(gear - 1, 0, definition.forward_gear_ratios.size() - 1)]
+	return ratio * definition.final_drive_ratio * _final_drive_multiplier
+
+func _calculate_engine_force(throttle: float, reversing: bool) -> float:
+	if definition == null or not ignition_on or throttle <= 0.0 or (ownership_enabled and fuel_level <= 0.0):
+		return 0.0
+	var ratio := _total_drive_ratio(reversing)
+	var rpm_fraction := clampf(cruise_rpm / maxf(definition.engine_redline_rpm, 1.0), 0.0, 1.0)
 	var torque_multiplier := definition.torque_curve.sample_baked(rpm_fraction) if definition.torque_curve != null else 1.0
 	var driven_wheel_count := 0
 	for wheel in _vehicle_wheels:
 		if wheel.use_as_traction:
 			driven_wheel_count += 1
 	var health_scale := 0.72 + 0.28 * vehicle_health
-	var output_force := definition.peak_torque_nm * _power_multiplier * _ecu_multiplier * _turbo_multiplier * _exhaust_multiplier * health_scale * torque_multiplier * ratio * (definition.final_drive_ratio * _final_drive_multiplier) * definition.drivetrain_efficiency / definition.wheel_radius_m
-	output_force /= float(maxi(driven_wheel_count, 1))
-	return output_force * throttle if reversing else -output_force * throttle
+	var boost_scale := lerpf(definition.off_boost_torque_fraction, 1.0, _boost)
+	var crank_torque := definition.peak_torque_nm * _power_multiplier * _ecu_multiplier * _turbo_multiplier * _exhaust_multiplier * health_scale * torque_multiplier * boost_scale
+	var output_force := Powertrain.force_per_driven_wheel(crank_torque, ratio, definition.drivetrain_efficiency, definition.wheel_radius_m, driven_wheel_count)
+	var shaft_rpm := Powertrain.coupled_rpm(linear_velocity.dot(-global_transform.basis.z), definition.wheel_radius_m, ratio)
+	var rev_limit := Powertrain.rpm_limiter(maxf(cruise_rpm, shaft_rpm), definition.engine_redline_rpm)
+	var shift_scale := 0.15 if _shift_cooldown > 0.30 and not definition.electric_motor else 1.0
+	output_force *= clampf(throttle, 0.0, 1.0) * rev_limit * shift_scale
+	return output_force if reversing else -output_force
 
 func _update_transmission(delta: float, throttle_input: float) -> void:
-	if definition == null or definition.electric_motor:
-		var motor_ratio := definition.forward_gear_ratios[0] if definition != null else 1.0
-		var motor_rpm := speed_mps() / (2.0 * PI * definition.wheel_radius_m) * 60.0 * motor_ratio * definition.final_drive_ratio
-		cruise_rpm = move_toward(cruise_rpm, clampf(motor_rpm, 0.0, definition.engine_redline_rpm), delta * 4800.0)
+	if definition == null:
+		return
+	if not ignition_on:
+		cruise_rpm = move_toward(cruise_rpm, 0.0, delta * 4000.0)
+		return
+	var forward_speed := linear_velocity.dot(-global_transform.basis.z)
+	var coupled := Powertrain.coupled_rpm(forward_speed, definition.wheel_radius_m, _total_drive_ratio(_is_reversing))
+	if definition.electric_motor:
+		cruise_rpm = move_toward(cruise_rpm, clampf(coupled, 0.0, definition.engine_redline_rpm), delta * 4800.0)
 		gear = 1
 		return
-	var ratio_index := clampi(gear - 1, 0, definition.forward_gear_ratios.size() - 1)
-	var wheel_rpm := speed_mps() / (2.0 * PI * definition.wheel_radius_m) * 60.0
-	var coupled_rpm := wheel_rpm * definition.forward_gear_ratios[ratio_index] * definition.final_drive_ratio
-	var idle_target := definition.engine_idle_rpm + throttle_input * 950.0
-	var target_rpm := maxf(idle_target, coupled_rpm)
-	cruise_rpm = move_toward(cruise_rpm, clampf(target_rpm, definition.engine_idle_rpm, definition.engine_redline_rpm), delta * 4200.0)
-	if not automatic_transmission or _shift_cooldown > 0.0:
+	var idle := definition.engine_idle_rpm
+	var free_rpm := lerpf(idle, definition.engine_redline_rpm * 0.97, throttle_input)
+	var coupled_target := maxf(idle + throttle_input * 950.0, coupled)
+	var target := lerpf(coupled_target, free_rpm, _clutch_input) if not automatic_transmission else coupled_target
+	cruise_rpm = move_toward(cruise_rpm, clampf(target, idle, definition.engine_redline_rpm), delta * 4200.0)
+	# Stall behavior is opt-in via the hardcore profile; normal keyboard driving remains forgiving.
+	if driving_profile == DrivingProfile.HARDCORE and not automatic_transmission and _clutch_input < 0.15 and absf(forward_speed) < 0.7 and throttle_input < 0.08:
+		_stall_timer += delta
+		if _stall_timer > 0.6:
+			ignition_on = false
+	else:
+		_stall_timer = 0.0
+	if not ignition_on or not automatic_transmission or _is_reversing or _shift_cooldown > 0.0:
 		return
 	var upshift_rpm := definition.engine_redline_rpm * (0.83 if throttle_input > 0.65 else 0.72)
 	var downshift_rpm := definition.engine_redline_rpm * 0.31
@@ -673,11 +711,36 @@ func _apply_road_loads() -> void:
 	var speed := horizontal_velocity.length()
 	if speed < 0.25:
 		return
-	var air_density := 1.225
-	var aerodynamic_force := 0.5 * air_density * definition.drag_coefficient * definition.frontal_area_m2 * speed * speed
+	var aerodynamic_force := Powertrain.drag_newtons(speed, definition.drag_coefficient, definition.frontal_area_m2)
 	var extra_surf_drag := 0.045 if current_surface_type == 2 else (0.018 if current_surface_type == 1 else 0.0)
-	var rolling_force := (definition.rolling_resistance + extra_surf_drag) * mass * 9.81
+	var rolling_force := 0.0
+	for wheel in _vehicle_wheels:
+		if wheel.is_in_contact():
+			rolling_force += (definition.rolling_resistance + extra_surf_drag) * mass * 9.81 / maxf(float(_vehicle_wheels.size()), 1.0)
 	apply_central_force(-horizontal_velocity.normalized() * (aerodynamic_force + rolling_force))
+
+func _apply_engine_braking(braking: float, handbrake: float, delta: float) -> void:
+	if not ignition_on or _throttle > 0.05 or _clutch_input > 0.15 or braking > 0.05 or handbrake > 0.05 or _shift_cooldown > 0.30:
+		return
+	if engine_force != 0.0:
+		return
+	var forward := -global_transform.basis.z
+	var longitudinal_speed := linear_velocity.dot(forward)
+	var contacts := 0
+	var driven := 0
+	for wheel in _vehicle_wheels:
+		if wheel.use_as_traction:
+			driven += 1
+			if wheel.is_in_contact():
+				contacts += 1
+	if contacts == 0:
+		return
+	var crank_drag := definition.peak_torque_nm * definition.engine_braking_fraction
+	var force := Powertrain.coast_force_newtons(crank_drag, _total_drive_ratio(_is_reversing), longitudinal_speed, definition.wheel_radius_m, definition.drivetrain_efficiency)
+	force *= float(contacts) / maxf(float(driven), 1.0)
+	# Never exceed the force needed to stop in one physics tick.
+	force = minf(force, mass * absf(longitudinal_speed) / maxf(delta, 0.001))
+	apply_central_force(-forward * signf(longitudinal_speed) * force)
 
 func _process(_delta: float) -> void:
 	if not initialized:
@@ -686,9 +749,16 @@ func _process(_delta: float) -> void:
 	odometer_km += dist_km
 	trip_km += dist_km
 	if ownership_enabled:
-		if ignition_on and _throttle > 0.02:
-			var burn := (0.00018 if definition.electric_motor else 0.00032) * _throttle * _delta * _ecu_multiplier
-			fuel_level = maxf(fuel_level - burn, 0.0)
+		if ignition_on and fuel_level > 0.0:
+			var total_force := 0.0
+			for wheel in _vehicle_wheels:
+				if wheel.use_as_traction:
+					total_force += absf(wheel.engine_force)
+			var load_fraction := clampf(total_force * maxf(definition.wheel_radius_m, 0.01) / maxf(definition.peak_torque_nm * absf(_total_drive_ratio(_is_reversing)) * definition.drivetrain_efficiency, 1.0), 0.0, 1.0)
+			var idle_fraction := 0.0 if definition.electric_motor else 0.025
+			var burn := (0.00018 if definition.electric_motor else 0.00032) * maxf(load_fraction, idle_fraction) * _delta * _ecu_multiplier
+			burn = minf(burn, fuel_level)
+			fuel_level -= burn
 			fuel_consumed_trip_units += burn * 65.0
 		if dist_km > 0.0:
 			tire_wear = clampf(tire_wear + dist_km * (0.0045 if current_surface_type != 0 else 0.0018), 0.0, 1.0)
@@ -1028,11 +1098,11 @@ func get_customization() -> Dictionary:
 func apply_customization(data: Dictionary) -> void:
 	if data.is_empty():
 		return
-	driving_profile = int(data.get("driving_profile", DrivingProfile.SIMULATION))
+	driving_profile = clampi(int(data.get("driving_profile", DrivingProfile.SIMULATION)), 0, 3)
 	vehicle_health = clampf(float(data.get("vehicle_health", 1.0)), 0.2, 1.0)
 	tire_wear = clampf(float(data.get("tire_wear", 0.0)), 0.0, 1.0)
 	brake_wear = clampf(float(data.get("brake_wear", 0.0)), 0.0, 1.0)
-	fuel_level = clampf(float(data.get("fuel_level", fuel_level)), 0.05, 1.0)
+	fuel_level = clampf(float(data.get("fuel_level", fuel_level)), 0.0, 1.0)
 	odometer_km = maxf(float(data.get("odometer_km", odometer_km)), 0.0)
 	set_license_plate(String(data.get("license_plate", license_plate)))
 	apply_extended_tuning(
@@ -1100,7 +1170,7 @@ func set_paint_color(color: Color) -> void:
 	else:
 		push_error("Vehicle has no matching customizable paint material: " + String(definition.identifier))
 
-enum DrivingProfile { ARCADE, SIMULATION, HARDCORE }
+enum DrivingProfile { ARCADE, SIMULATION, HARDCORE, REALISTIC }
 
 var driving_profile: int = DrivingProfile.SIMULATION
 var _power_multiplier := 1.0
@@ -1248,4 +1318,7 @@ func reset_to_route() -> void:
 	_steering = 0.0
 	_is_reversing = false
 	gear = 1
-	cruise_rpm = definition.engine_idle_rpm if definition != null else 850.0
+	_boost = 0.0
+	_stall_timer = 0.0
+	_shift_cooldown = 0.0
+	cruise_rpm = (0.0 if definition.electric_motor else definition.engine_idle_rpm) if definition != null else 850.0
