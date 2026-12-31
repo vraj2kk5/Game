@@ -51,5 +51,7 @@ speedometer_max_kmh = 220.0
 interior_node_suffix = &"body"
 engine_cylinders = 0
 electric_motor = true
+battery_capacity_kwh = 65.0
+regenerative_power_kw = 60.0
 engine_audio_frequency_scale = 1.0
 customizable_material_slots = PackedStringArray("ev_compact_suv.paint")

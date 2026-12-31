@@ -30,6 +30,7 @@ var _night_lights: Array[Light3D] = []
 var _stream_groups: Array[Dictionary] = []
 var _road_wetness := 0.0
 var _corridor_grid: Dictionary = {}
+var _terrain_vertex_heights := PackedFloat32Array()
 var time_hours := 9.5
 var dynamic_time_enabled := false
 var time_speed_hours_per_sec := 0.03
@@ -49,12 +50,14 @@ func build() -> void:
 	_build_route()
 	_prepare_auxiliary_curves()
 	_prepare_expansion_curves()
+	_prepare_parking_access()
 	_cache_corridor_samples()
 	_build_terrain()
 	_build_road()
 	_build_intersections()
 	_build_expansion_roads()
 	_build_settlement()
+	_build_world_districts()
 	_build_indian_landmarks()
 	_build_roadside_foliage()
 	_build_reflection_probe()
@@ -131,6 +134,9 @@ func _build_environment() -> void:
 	sun.rotation_degrees = Vector3(-36.0, -34.0, 0.0)
 	add_child(sun)
 
+	_configure_terrain_noise()
+
+func _configure_terrain_noise() -> void:
 	terrain_noise.seed = 481516
 	terrain_noise.noise_type = FastNoiseLite.TYPE_SIMPLEX_SMOOTH
 	terrain_noise.frequency = 0.0013
@@ -400,6 +406,76 @@ func _prepare_expansion_curves() -> void:
 			c.add_point(pts[i], -tv / 3.0, tv / 3.0)
 		expansion_routes.append({"name": spec["name"], "curve": c})
 
+# Two signed, paved pull-off areas with real spline access and GPS endpoints.
+func _prepare_parking_access() -> void:
+	var specs := {
+		"CityCommercialDistrictLoop": "Modern City Plaza Parking",
+		"IndustrialCargoLoop": "Industrial Cargo Yard"
+	}
+	var access: Array[Dictionary] = []
+	for ex in expansion_routes:
+		var route_name: String = ex["name"]
+		if not specs.has(route_name):
+			continue
+		var parent_curve := ex["curve"] as Curve3D
+		var selected: Dictionary = {}
+		for fraction: float in [0.5, 0.35, 0.65, 0.45, 0.55, 0.25, 0.75]:
+			var station := parent_curve.get_baked_length() * fraction
+			var start := parent_curve.sample_baked(station)
+			var tangent := _curve_tangent(parent_curve, station)
+			var side := Vector3(-tangent.z, 0.0, tangent.x).normalized()
+			for sign_value: float in [-1.0, 1.0]:
+				var outward := side * sign_value
+				var end := start + outward * 52.0
+				end.y = _terrain_height(end.x, end.z) + ROAD_TERRAIN_CLEARANCE
+				if absf(end.y - start.y) > 4.0:
+					continue
+				# Check the complete access and both edges of the parking pad.
+				var clear := true
+				for distance: float in [12.0, 22.0, 32.0, 42.0, 52.0, 60.0]:
+					for across: float in [-6.5, 0.0, 6.5]:
+						var probe := start + outward * distance + tangent * across
+						probe.y = lerpf(start.y, end.y, clampf(distance / 30.0, 0.0, 1.0))
+						if _road_clearance(probe, parent_curve) < 13.0:
+							clear = false
+						if distance >= 22.0 and _horizontal_curve_clearance(probe, parent_curve) < 13.0:
+							clear = false
+				if not clear:
+					continue
+				var spur := Curve3D.new()
+				spur.bake_interval = 1.0
+				var last := start + outward * 60.0
+				last.y = end.y
+				var middle := start + outward * 32.0
+				middle.y = end.y
+				spur.add_point(start, Vector3.ZERO, outward * 10.0)
+				spur.add_point(middle, -outward * 10.0, outward * 9.0)
+				spur.add_point(last, -outward * 9.0)
+				selected = {"name": route_name + "ParkingAccess", "curve": spur, "parking": true, "label": specs[route_name]}
+				break
+			if not selected.is_empty():
+				break
+		if not selected.is_empty():
+			access.append(selected)
+	expansion_routes.append_array(access)
+
+func _horizontal_curve_clearance(point: Vector3, curve: Curve3D) -> float:
+	var near := curve.get_closest_point(point)
+	return Vector2(point.x - near.x, point.z - near.z).length()
+
+func _road_clearance(point: Vector3, excluded: Curve3D = null) -> float:
+	var best := INF
+	if route != excluded:
+		best = minf(best, _horizontal_curve_clearance(point, route))
+	for aux in auxiliary_routes:
+		if aux != excluded:
+			best = minf(best, _horizontal_curve_clearance(point, aux))
+	for ex in expansion_routes:
+		var curve := ex["curve"] as Curve3D
+		if curve != excluded:
+			best = minf(best, _horizontal_curve_clearance(point, curve))
+	return best
+
 func _cache_corridor_samples() -> void:
 	_corridor_grid.clear()
 	var curves: Array[Curve3D] = []
@@ -412,14 +488,16 @@ func _cache_corridor_samples() -> void:
 	for c in curves:
 		var len := c.get_baked_length()
 		var d := 0.0
-		while d <= len:
-			var pt := c.sample_baked(d, true)
+		while true:
+			var pt := c.sample_baked(minf(d, len), true)
 			var cell := Vector2i(int(floor(pt.x / 64.0)), int(floor(pt.z / 64.0)))
 			if not _corridor_grid.has(cell):
 				_corridor_grid[cell] = PackedVector3Array()
 			var arr: PackedVector3Array = _corridor_grid[cell]
 			arr.append(pt)
 			_corridor_grid[cell] = arr
+			if d >= len:
+				break
 			d += 14.0
 
 func _graded_terrain_height(x: float, z: float) -> float:
@@ -462,6 +540,7 @@ func _build_terrain() -> void:
 	var ground_indices := PackedInt32Array()
 	var rock_indices := PackedInt32Array()
 	vertices.resize(columns * rows)
+	_terrain_vertex_heights.resize(columns * rows)
 	normals.resize(columns * rows)
 	uvs.resize(columns * rows)
 
@@ -474,6 +553,7 @@ func _build_terrain() -> void:
 			var gradient_x := (_graded_terrain_height(x + 2.0, z) - _graded_terrain_height(x - 2.0, z)) * 0.25
 			var gradient_z := (_graded_terrain_height(x, z + 2.0) - _graded_terrain_height(x, z - 2.0)) * 0.25
 			vertices[index] = Vector3(x, height, z)
+			_terrain_vertex_heights[index] = height
 			normals[index] = Vector3(-gradient_x, 1.0, -gradient_z).normalized()
 			uvs[index] = Vector2(x / 9.0, z / 9.0)
 
@@ -513,6 +593,28 @@ func _build_terrain() -> void:
 	collision.shape = terrain_shape
 	terrain.add_child(collision)
 	add_child(terrain)
+
+# Use the same triangular interpolation as the rendered/collision terrain.
+# Sampling procedural noise at arbitrary prop positions can float or bury props.
+func _terrain_surface_height(x: float, z: float) -> float:
+	if _terrain_vertex_heights.is_empty():
+		return _graded_terrain_height(x, z)
+	var columns := int(TERRAIN_HALF_WIDTH * 2.0 / TERRAIN_STEP) + 1
+	var rows := int(TERRAIN_HALF_LENGTH * 2.0 / TERRAIN_STEP) + 1
+	var gx := clampf((x + TERRAIN_HALF_WIDTH) / TERRAIN_STEP, 0.0, float(columns - 1))
+	var gz := clampf((z + TERRAIN_HALF_LENGTH) / TERRAIN_STEP, 0.0, float(rows - 1))
+	var ix := mini(int(floor(gx)), columns - 2)
+	var iz := mini(int(floor(gz)), rows - 2)
+	var u := gx - ix
+	var v := gz - iz
+	var i := iz * columns + ix
+	var a := _terrain_vertex_heights[i]
+	var b := _terrain_vertex_heights[i + 1]
+	var c := _terrain_vertex_heights[i + columns]
+	var d := _terrain_vertex_heights[i + columns + 1]
+	if u + v <= 1.0:
+		return a + (b - a) * u + (c - a) * v
+	return d + (c - d) * (1.0 - u) + (b - d) * (1.0 - v)
 
 func _append_terrain_triangle(indices: PackedInt32Array, first: int, second: int, third: int) -> void:
 	indices.append(first)
@@ -620,7 +722,9 @@ func _build_road_skirts(parent: Node3D, route_length: float) -> void:
 			var inner_w: float = (8.9 if (d >= 1320.0 and d <= 2680.0) else (ROAD_HALF_WIDTH + SHOULDER_WIDTH)) * side_sign
 			var outer_w: float = inner_w + 3.2 * side_sign
 			vertices.append(pt + side * inner_w + Vector3.UP * 0.01)
-			vertices.append(pt + side * outer_w - Vector3.UP * 1.15)
+			var outer := pt + side * outer_w
+			outer.y = _terrain_surface_height(outer.x, outer.z) - 0.03
+			vertices.append(outer)
 			var n: Vector3 = (side * side_sign * 0.45 + Vector3.UP).normalized()
 			normals.append(n)
 			normals.append(n)
@@ -805,12 +909,24 @@ func _build_expansion_roads() -> void:
 		pnode.curve = c
 		road_root.add_child(pnode)
 		var rlen := c.get_baked_length()
+		var shoulder_end := rlen - 26.0 if ex.get("parking", false) else rlen
 		_add_road_surface(road_root, -ROAD_HALF_WIDTH, ROAD_HALF_WIDTH, _asphalt_material(), nm + "_Road", true)
-		_add_road_surface(road_root, -(ROAD_HALF_WIDTH + SHOULDER_WIDTH), -ROAD_HALF_WIDTH, _shoulder_material(), nm + "_ShoulderL", true)
-		_add_road_surface(road_root, ROAD_HALF_WIDTH, ROAD_HALF_WIDTH + SHOULDER_WIDTH, _shoulder_material(), nm + "_ShoulderR", true)
-		_add_road_line(road_root, 0.0, 0.055, Color(0.92, 0.92, 0.89), 4.0, rlen, nm + "_Center")
-		var mid_pt := c.sample_baked(rlen * 0.5, true)
-		pois.append({"name": nm.replace("_", " "), "type": "route", "position": mid_pt})
+		_add_road_surface(road_root, -(ROAD_HALF_WIDTH + SHOULDER_WIDTH), -ROAD_HALF_WIDTH, _shoulder_material(), nm + "_ShoulderL", true, 0.0, shoulder_end)
+		_add_road_surface(road_root, ROAD_HALF_WIDTH, ROAD_HALF_WIDTH + SHOULDER_WIDTH, _shoulder_material(), nm + "_ShoulderR", true, 0.0, shoulder_end)
+		if ex.get("parking", false):
+			var pad_start := rlen - 26.0
+			_add_road_surface(road_root, -6.3, -ROAD_HALF_WIDTH, _asphalt_material(), nm + "_ParkingL", true, pad_start, rlen)
+			_add_road_surface(road_root, ROAD_HALF_WIDTH, 6.3, _asphalt_material(), nm + "_ParkingR", true, pad_start, rlen)
+			for lane: float in [-5.8, -2.9, 2.9, 5.8]:
+				_add_road_line(road_root, lane, 0.06, Color(0.93, 0.92, 0.85), 0.0, 12.0, nm + "_BayLine", rlen - 20.0)
+			pois.append({"name": ex["label"], "type": "parking", "position": c.sample_baked(rlen - 10.0, true)})
+		else:
+			# Leave clear approach markings where the loop merges onto the main road.
+			var marked_length := maxf(rlen - 40.0, 0.0)
+			_add_road_line(road_root, 0.0, 0.055, Color(0.92, 0.92, 0.89), 4.0, marked_length, nm + "_Center", 20.0)
+			_add_road_line(road_root, -ROAD_HALF_WIDTH + 0.18, 0.065, Color(0.9, 0.9, 0.86), 0.0, marked_length, nm + "_EdgeL", 20.0)
+			_add_road_line(road_root, ROAD_HALF_WIDTH - 0.18, 0.065, Color(0.9, 0.9, 0.86), 0.0, marked_length, nm + "_EdgeR", 20.0)
+			pois.append({"name": nm.replace("_", " "), "type": "route", "position": c.sample_baked(rlen * 0.5, true)})
 	route = main_route
 
 func _side_road_point(main_route: Curve3D, distance: float, lateral_offset: float) -> Vector3:
@@ -868,8 +984,6 @@ func _build_settlement() -> void:
 				_night_lights.append(porch_light)
 			building_index += 1
 
-	# Industrial Depot Warehouses, Agricultural Fields & Side-Road Roundabouts
-	_build_world_districts()
 
 func _register_stream_node(node: Node3D, center_pos: Vector3) -> void:
 	_stream_groups.append({"node": node, "center": center_pos})
@@ -879,37 +993,10 @@ func _build_world_districts() -> void:
 	district_root.name = "WorldDistrictProps"
 	add_child(district_root)
 
-	# 1. Two Side-Road Roundabout Islands at SideRoadConnector endpoints (+180m east junctions)
-	var island_mat := StandardMaterial3D.new()
-	island_mat.albedo_color = Color(0.28, 0.42, 0.22)
-	island_mat.roughness = 0.90
-	var curb_mat := StandardMaterial3D.new()
-	curb_mat.albedo_color = Color(0.54, 0.55, 0.53)
-	curb_mat.roughness = 0.85
+	# The connector is an ordinary junction; no solid decoration in the lane.
 	for station: float in [1100.0, 2920.0]:
 		var rpt := _side_road_point(route, station, 180.0)
-		var rb := Node3D.new()
-		rb.name = "RoundaboutIsland_%d" % int(station)
-		rb.position = rpt + Vector3.UP * 0.08
-		var curb := MeshInstance3D.new()
-		var cm := CylinderMesh.new()
-		cm.top_radius = 6.2
-		cm.bottom_radius = 6.6
-		cm.height = 0.42
-		cm.material = curb_mat
-		curb.mesh = cm
-		rb.add_child(curb)
-		var lawn := MeshInstance3D.new()
-		var lm := CylinderMesh.new()
-		lm.top_radius = 5.4
-		lm.bottom_radius = 5.4
-		lm.height = 0.48
-		lm.material = island_mat
-		lawn.mesh = lm
-		rb.add_child(lawn)
-		district_root.add_child(rb)
-		_register_stream_node(rb, rpt)
-		pois.append({"name": ("South Roundabout" if station < 2000.0 else "North Roundabout"), "type": "roundabout", "position": rpt})
+		pois.append({"name": ("South Connector Junction" if station < 2000.0 else "North Connector Junction"), "type": "junction", "position": rpt})
 
 	# 2. Highway Service Center Garage & Parking Apron at station 1310m (west shoulder)
 	var srv_pos := route.sample_baked(1310.0, true)
@@ -934,30 +1021,77 @@ func _build_world_districts() -> void:
 	district_root.add_child(garage_node)
 	_register_stream_node(garage_node, srv_loc)
 
-	# 3. Marked Parking Zones + Agricultural Green Fields along loops
-	var field_mat := StandardMaterial3D.new()
-	field_mat.albedo_color = Color(0.24, 0.44, 0.16)
-	field_mat.roughness = 0.94
+	# Readable physical road signs and region-specific vegetation.
 	for ex in expansion_routes:
-		var nm: String = ex["name"]
-		var ec := ex["curve"] as Curve3D
-		if "Agricultural" in nm:
-			for fstep in [0.25, 0.50, 0.75]:
-				var fpt := ec.sample_baked(ec.get_baked_length() * fstep, true)
-				var fmesh := MeshInstance3D.new()
-				var fbox := BoxMesh.new()
-				fbox.size = Vector3(48.0, 0.25, 64.0)
-				fbox.material = field_mat
-				fmesh.mesh = fbox
-				fmesh.position = Vector3(fpt.x + 36.0, _graded_terrain_height(fpt.x + 36.0, fpt.z) + 0.05, fpt.z)
-				district_root.add_child(fmesh)
-				_register_stream_node(fmesh, fmesh.position)
-		elif "CityCommercial" in nm:
-			var cpt := ec.sample_baked(ec.get_baked_length() * 0.5, true)
-			pois.append({"name": "Modern City Plaza Parking", "type": "parking", "position": cpt})
-		elif "Industrial" in nm:
-			var ipt := ec.sample_baked(ec.get_baked_length() * 0.5, true)
-			pois.append({"name": "Industrial Cargo Yard", "type": "parking", "position": ipt})
+		var c := ex["curve"] as Curve3D
+		if ex.get("parking", false):
+			_add_district_sign(district_root, c, c.get_baked_length() - 22.0, ("City Parking" if "City" in String(ex["name"]) else "Cargo Parking"), 1.0)
+			continue
+		var label := _district_label(ex["name"])
+		_add_district_sign(district_root, c, c.get_baked_length() * 0.25, label, 1.0)
+		_add_district_sign(district_root, c, c.get_baked_length() * 0.75, label, -1.0)
+
+func _district_label(route_name: String) -> String:
+	return {
+		"WesternCityLoop": "Western City",
+		"MountainHairpinPass": "Mountain Pass",
+		"IndustrialCargoLoop": "Industrial Estate",
+		"VillageCountrysideRing": "Village Ring Road",
+		"CoastalOuterBypass": "Coastal Bypass",
+		"HighlandForestCircuit": "Highland Forest",
+		"CityCommercialDistrictLoop": "Commercial District",
+		"AgriculturalVillageCircuit": "Farmland Circuit",
+		"ExpresswayServiceBypass": "Service Bypass"
+	}.get(route_name, route_name)
+
+func _add_district_sign(parent: Node3D, curve: Curve3D, station: float, label: String, direction: float) -> void:
+	var point := curve.sample_baked(station, true)
+	var tangent := _curve_tangent(curve, station)
+	tangent.y = 0.0
+	tangent = tangent.normalized()
+	var side := Vector3(-tangent.z, 0.0, tangent.x)
+	var loc := point - side * direction * 12.0
+	if _road_clearance(loc, curve) < 11.0 or _horizontal_curve_clearance(loc, curve) < 9.0:
+		return
+	loc.y = _terrain_surface_height(loc.x, loc.z)
+	var sign_node := Node3D.new()
+	sign_node.name = "DistrictSign"
+	sign_node.position = loc
+	sign_node.basis = Basis.looking_at(tangent * direction, Vector3.UP)
+	parent.add_child(sign_node)
+	var metal := StandardMaterial3D.new()
+	metal.albedo_color = Color(0.55, 0.58, 0.59)
+	metal.metallic = 0.5
+	metal.roughness = 0.6
+	var green := StandardMaterial3D.new()
+	green.albedo_color = Color(0.035, 0.25, 0.16)
+	green.roughness = 0.82
+	for x: float in [-1.65, 1.65]:
+		var pole := MeshInstance3D.new()
+		var mesh := CylinderMesh.new()
+		mesh.top_radius = 0.055
+		mesh.bottom_radius = 0.055
+		mesh.height = 3.0
+		mesh.material = metal
+		pole.mesh = mesh
+		pole.position = Vector3(x, 1.5, 0.0)
+		sign_node.add_child(pole)
+	var panel := MeshInstance3D.new()
+	var board := BoxMesh.new()
+	board.size = Vector3(4.25, 1.03, 0.1)
+	board.material = green
+	panel.mesh = board
+	panel.position.y = 2.85
+	sign_node.add_child(panel)
+	var words := Label3D.new()
+	words.text = label
+	words.font_size = 62
+	words.pixel_size = 0.006
+	words.outline_size = 0
+	words.modulate = Color(0.97, 0.97, 0.92)
+	words.position = Vector3(0, 2.85, 0.058)
+	sign_node.add_child(words)
+	_register_stream_node(sign_node, loc)
 
 func _build_indian_landmarks() -> void:
 	var landmarks := Node3D.new()
@@ -1126,20 +1260,20 @@ func _build_roadside_foliage() -> void:
 			# Canopy trees & scattered woodland depth
 			var offset := float(s) * (base_lat + rng.randf_range(4.0, 32.0))
 			var pos := pt + side * offset
-			pos.y = _graded_terrain_height(pos.x, pos.z) - 0.15
+			pos.y = _terrain_surface_height(pos.x, pos.z) - 0.15
 			var sc := rng.randf_range(0.92, 1.55)
 			canopy_xforms.append(Transform3D(Basis(Vector3.UP, rng.randf_range(0.0, TAU)).scaled(Vector3.ONE * sc), pos))
 
 			# Second row deeper trees
 			if rng.randf() < 0.72:
 				var deep_pos := pt + side * (float(s) * (base_lat + rng.randf_range(34.0, 75.0)))
-				deep_pos.y = _graded_terrain_height(deep_pos.x, deep_pos.z) - 0.2
+				deep_pos.y = _terrain_surface_height(deep_pos.x, deep_pos.z) - 0.2
 				canopy_xforms.append(Transform3D(Basis(Vector3.UP, rng.randf_range(0.0, TAU)).scaled(Vector3.ONE * rng.randf_range(1.0, 1.8)), deep_pos))
 
 			# Grass tufts near road embankment
 			for _g in range(2):
 				var g_pos := pt + side * (float(s) * (base_lat + rng.randf_range(0.6, 8.5))) + tan * rng.randf_range(-8.0, 8.0)
-				g_pos.y = _graded_terrain_height(g_pos.x, g_pos.z) - 0.05
+				g_pos.y = _terrain_surface_height(g_pos.x, g_pos.z) - 0.05
 				grass_xforms.append(Transform3D(Basis(Vector3.UP, rng.randf_range(0.0, TAU)).scaled(Vector3.ONE * rng.randf_range(0.85, 1.5)), g_pos))
 
 		# Highway median & urban avenue palms
@@ -1148,15 +1282,64 @@ func _build_roadside_foliage() -> void:
 				palm_xforms.append(Transform3D(Basis(Vector3.UP, rng.randf_range(0.0, TAU)).scaled(Vector3.ONE * 0.95), pt + Vector3.UP * 0.45))
 			else:
 				var palm_pos := pt - side * rng.randf_range(10.5, 14.0)
-				palm_pos.y = _graded_terrain_height(palm_pos.x, palm_pos.z) - 0.1
+				palm_pos.y = _terrain_surface_height(palm_pos.x, palm_pos.z) - 0.1
 				palm_xforms.append(Transform3D(Basis(Vector3.UP, rng.randf_range(0.0, TAU)).scaled(Vector3.ONE * 1.05), palm_pos))
 		d += 18.0
 
 	_add_multimesh("InstancedRoadsideTrees", canopy_mesh, canopy_xforms)
 	_add_multimesh("InstancedPalmTrees", palm_mesh, palm_xforms)
 	_add_multimesh("InstancedGrassTufts", grass_mesh, grass_xforms)
+	_build_expansion_foliage(canopy_mesh, palm_mesh, grass_mesh)
 
-func _add_multimesh(node_name: String, mesh: Mesh, transforms: Array[Transform3D]) -> void:
+func _build_expansion_foliage(canopy: Mesh, palm: Mesh, grass: Mesh) -> void:
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 70123
+	for ex in expansion_routes:
+		if ex.get("parking", false):
+			continue
+		var c := ex["curve"] as Curve3D
+		var nm: String = ex["name"]
+		var forest := "Forest" in nm or "Mountain" in nm
+		var coastal := "Coastal" in nm
+		var urban := "City" in nm or "Industrial" in nm
+		var spacing := 24.0 if forest else (65.0 if urban else 42.0)
+		var chunk_start := 35.0
+		while chunk_start < c.get_baked_length() - 35.0:
+			var chunk_end := minf(chunk_start + 350.0, c.get_baked_length() - 35.0)
+			var center := c.sample_baked((chunk_start + chunk_end) * 0.5)
+			var chunk := Node3D.new()
+			chunk.name = nm + "_Vegetation"
+			chunk.position = center
+			add_child(chunk)
+			var trees: Array[Transform3D] = []
+			var palms: Array[Transform3D] = []
+			var grasses: Array[Transform3D] = []
+			var d := chunk_start
+			while d < chunk_end:
+				var point := c.sample_baked(d, true)
+				var tangent := _curve_tangent(c, d)
+				var side := Vector3(-tangent.z, 0.0, tangent.x).normalized()
+				for side_sign: float in [-1.0, 1.0]:
+					var pos := point + side * side_sign * rng.randf_range(23.0, 48.0)
+					if _road_clearance(pos) > 17.0:
+						pos.y = _terrain_surface_height(pos.x, pos.z) - 0.12
+						var transform := Transform3D(Basis(Vector3.UP, rng.randf_range(0.0, TAU)).scaled(Vector3.ONE * rng.randf_range(0.85, 1.3)), pos - center)
+						if coastal and palm != null:
+							palms.append(transform)
+						else:
+							trees.append(transform)
+					var tuft := point + side * side_sign * rng.randf_range(10.0, 16.0)
+					if _road_clearance(tuft) > 8.5:
+						tuft.y = _terrain_surface_height(tuft.x, tuft.z)
+						grasses.append(Transform3D(Basis(Vector3.UP, rng.randf_range(0.0, TAU)), tuft - center))
+				d += spacing
+			_add_multimesh("Trees", canopy, trees, chunk)
+			_add_multimesh("Palms", palm, palms, chunk)
+			_add_multimesh("Grasses", grass, grasses, chunk)
+			_register_stream_node(chunk, center)
+			chunk_start = chunk_end
+
+func _add_multimesh(node_name: String, mesh: Mesh, transforms: Array[Transform3D], parent: Node3D = null) -> void:
 	if mesh == null or transforms.is_empty():
 		return
 	var mm := MultiMesh.new()
@@ -1169,7 +1352,10 @@ func _add_multimesh(node_name: String, mesh: Mesh, transforms: Array[Transform3D
 	mmi.name = node_name
 	mmi.multimesh = mm
 	mmi.visibility_range_end = 920.0
-	add_child(mmi)
+	if parent == null:
+		add_child(mmi)
+	else:
+		parent.add_child(mmi)
 
 func _build_reflection_probe() -> void:
 	var probe := ReflectionProbe.new()

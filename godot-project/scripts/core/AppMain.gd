@@ -743,12 +743,12 @@ func _run_full_screenshot_suite() -> void:
 	world.set_time_of_day(WorldBuilder.TimeOfDay.AFTERNOON)
 	_road_wetness = world.set_weather(WorldBuilder.WeatherType.HEAVY_RAIN)
 	vehicle.set_surface_wetness(_road_wetness)
-	vehicle.wipers_on = true
+	vehicle.wiper_mode = 3
 	world.update_streaming(vehicle.global_position)
 	await get_tree().create_timer(0.8).timeout
 	await _save_png_to(suite_dir.path_join("10_rain.png"))
 	world.set_weather(WorldBuilder.WeatherType.CLEAR)
-	vehicle.wipers_on = false
+	vehicle.wiper_mode = 4
 	_toggle_photo_mode(true)
 	hud.photo_time_changed.emit(17.8)
 	hud.photo_fov_changed.emit(48.0)

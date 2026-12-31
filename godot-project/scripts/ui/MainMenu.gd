@@ -86,6 +86,9 @@ const REBINDABLE_ACTIONS := [
 	["shift_down", "Shift Down"],
 	["ignition", "Ignition"],
 	["headlights", "Headlights"],
+	["high_beam", "High Beam"],
+	["cabin_light", "Cabin Light"],
+	["wipers", "Wiper Mode"],
 	["map", "World Map"],
 ]
 
@@ -211,9 +214,9 @@ func set_economy_state(credits: int, sandbox: bool, owned_ids: Array) -> void:
 	_refresh_all()
 
 func set_profile_display(profile_idx: int) -> void:
-	_current_profile = clampi(profile_idx, 0, 2)
+	_current_profile = clampi(profile_idx, 0, 3)
 	if _profile_btn != null:
-		var names := ["ARCADE", "SIMULATION", "HARDCORE"]
+		var names := ["ARCADE", "BALANCED", "SIMULATION", "REALISTIC"]
 		_profile_btn.text = "Driving Physics Profile: " + names[_current_profile]
 
 func set_save_feedback(message: String) -> void:
@@ -1069,9 +1072,9 @@ func _build_settings_tab(parent: Control) -> void:
 		assist_row.add_child(ab)
 
 	_profile_btn = Button.new()
-	_profile_btn.text = "Driving Physics Profile: SIMULATION"
+	_profile_btn.text = "Driving Physics Profile: BALANCED"
 	_profile_btn.pressed.connect(func() -> void:
-		set_profile_display((_current_profile + 1) % 3)
+		set_profile_display((_current_profile + 1) % 4)
 		profile_selected.emit(_current_profile)
 	)
 	box.add_child(_profile_btn)

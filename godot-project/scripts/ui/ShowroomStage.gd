@@ -1,6 +1,7 @@
 class_name ShowroomStage
 extends SubViewportContainer
 
+const Geometry = preload("res://scripts/vehicles/VehicleGeometry.gd")
 const VehicleAudioControllerScript = preload("res://scripts/vehicles/VehicleAudioController.gd")
 
 var _viewport: SubViewport
@@ -9,6 +10,7 @@ var _camera: Camera3D
 var _preview_root: Node3D
 var _preview_instance: Node3D
 var _active_def: VehicleDefinition
+var _legacy_model_rotated := false
 var _yaw := -0.62
 var _pitch := 0.22
 var _distance := 5.4
@@ -139,6 +141,7 @@ func set_vehicle(def: VehicleDefinition, customization: Dictionary = {}) -> void
 	if _preview_instance == null:
 		return
 	_preview_root.add_child(_preview_instance)
+	_legacy_model_rotated = Geometry.normalize_forward(_preview_instance, def.model_prefix)
 	_hide_lod_duplicates(_preview_instance)
 	_door_left = _find_node(_preview_instance, String(def.model_prefix) + "_door_left")
 	_door_right = _find_node(_preview_instance, String(def.model_prefix) + "_door_right")
@@ -152,7 +155,7 @@ func set_vehicle(def: VehicleDefinition, customization: Dictionary = {}) -> void
 	_plate_label.outline_modulate = Color(0.05, 0.06, 0.08)
 	_plate_label.outline_size = 8
 	_plate_label.position = Vector3(0.0, maxf(def.dimensions_m.y * 0.30, 0.38), def.dimensions_m.z * 0.495)
-	_preview_instance.add_child(_plate_label)
+	_preview_root.add_child(_plate_label)
 
 	_audio_preview = VehicleAudioControllerScript.new()
 	_stage_root.add_child(_audio_preview)
@@ -258,7 +261,7 @@ func set_preset(preset_name: String) -> void:
 		"cockpit":
 			if _active_def != null:
 				_camera.h_offset = 0.0
-				_camera.position = _active_def.driver_eye_position
+				_camera.position = Geometry.driver_eye(_active_def, _legacy_model_rotated) + Vector3.UP * _preview_instance.position.y
 				_camera.rotation = Vector3(-0.08, 0.0, 0.0)
 			return
 	_camera.h_offset = -0.85

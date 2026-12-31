@@ -51,4 +51,6 @@ speedometer_max_kmh = 200.0
 interior_node_suffix = &"interior"
 engine_cylinders = 0
 electric_motor = true
+battery_capacity_kwh = 58.0
+regenerative_power_kw = 55.0
 customizable_material_slots = PackedStringArray("evsedan.paint", "evsedan.roof")

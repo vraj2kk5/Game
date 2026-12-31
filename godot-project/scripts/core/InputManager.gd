@@ -13,6 +13,8 @@ var action_keys := {
 	"ignition": [KEY_I],
 	"horn": [KEY_G],
 	"headlights": [KEY_L],
+	"high_beam": [KEY_F7],
+	"cabin_light": [KEY_F6],
 	"indicator_left": [KEY_Q],
 	"indicator_right": [KEY_E],
 	"wipers": [KEY_P],

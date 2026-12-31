@@ -534,10 +534,10 @@ func validate_phase1_lifecycle() -> void:
 			check(lane_val > 0.0, "Left-hand traffic rule violated for opposite lane.")
 	print("PHASE4_TRAFFIC_PASS: agents=%d signals=%d" % [tm._agents.size(), tm._signal_lights.size()])
 
-	# Phase 8 GPS Navigation, Dijkstra Routing, Fuel & Game Modes verification
+	# Phase 8 GPS Navigation, Connected Road Routing, Fuel & Game Modes verification
 	check(app.hud != null and app.hud.nav_map != null, "HUD GPS NavigationMap missing.")
 	app.hud.nav_map.set_waypoint(app.world.get_pois()[0]["position"], "Fuel Test")
-	check(app.hud.nav_map._active_path_world.size() >= 2, "Dijkstra road pathfinding returned empty route.")
+	check(app.hud.nav_map._active_path_world.size() >= 2, "Connected road pathfinding returned empty route.")
 	app.hud.nav_map.toggle_full_map()
 	check(app.hud.nav_map.is_full_map_open(), "Full GPS map failed to toggle open.")
 	app.hud.nav_map.toggle_full_map()
@@ -546,7 +546,7 @@ func validate_phase1_lifecycle() -> void:
 	check(is_equal_approx(app.vehicle.fuel_level, 1.0), "Refuel / recharge did not restore fuel/battery level.")
 	app.hud.set_game_mode("Time Trial")
 	app.hud.set_game_mode("Free Roam")
-	print("PHASE8_GAMEPLAY_PASS: Dijkstra road pathfinding (%d nodes), POIs, refueling & modes verified" % app.hud.nav_map._active_path_world.size())
+	print("PHASE8_GAMEPLAY_PASS: Connected road pathfinding (%d nodes), POIs, refueling & modes verified" % app.hud.nav_map._active_path_world.size())
 
 	# Advanced Open-World Simulation, All 11 Modes, 24h/Weather, 7 Cameras & Photo Mode Verification
 	check(app.game_modes != null, "GameModeManager missing.")

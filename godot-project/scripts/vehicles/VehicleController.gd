@@ -1,9 +1,12 @@
 extends VehicleBody3D
 class_name VehicleController
 
+const Geometry = preload("res://scripts/vehicles/VehicleGeometry.gd")
+const Powertrain = preload("res://scripts/vehicles/PowertrainMath.gd")
 const VehicleAudioControllerScript = preload("res://scripts/vehicles/VehicleAudioController.gd")
 const WHEEL_CORNERS := ["front.left", "front.right", "rear.left", "rear.right"]
 const DIRECTION_CHANGE_SPEED_MPS := 1.5
+const PLAYER_RENDER_LAYER := 1 << 19
 
 var model: Node3D
 var route_world: WorldBuilder
@@ -13,6 +16,10 @@ var gear := 1
 var initialized := false
 var ignition_on := true
 var headlights_on := false
+var high_beam_on := false
+var cabin_light_on := true
+var wiper_mode := 4 # off, intermittent, low, high, auto
+var _cabin_camera_active := false
 var automatic_transmission := true
 var _throttle := 0.0
 var _steering := 0.0
@@ -21,15 +28,13 @@ var _indicator_time := 0.0
 var _indicator_side := 0
 var _shift_cooldown := 0.0
 var _shift_event := false
+var _boost := 0.0
+var _stall_timer := 0.0
 var _is_reversing := false
 var _surface_wetness := 0.0
 var _audio_controller: Node
 var _vehicle_wheels: Array[VehicleWheel3D] = []
 var _wheel_visual_nodes: Array[Node3D] = []
-var _wheel_visual_bases: Array[Basis] = []
-var _steering_visual_nodes: Array = []
-var _steering_visual_bases: Array[Basis] = []
-var _wheel_spin_angles: Array[float] = []
 var _steering_wheel_node: Node3D
 var _steering_wheel_base := Basis.IDENTITY
 var _speed_needle_node: Node3D
@@ -56,6 +61,8 @@ var _light_materials: Dictionary = {}
 var _wiper_pivots: Array[Node3D] = []
 var fuel_level := 0.92
 var fuel_consumed_trip_units := 0.0
+var recovered_energy_kwh := 0.0
+var regeneration_active := false
 var engine_temp_c := 86.0
 var odometer_km := 0.0
 var trip_km := 0.0
@@ -83,11 +90,14 @@ var _skid_intensity := 0.0
 var _wiper_phase := 0.0
 var _door_anim := 0.0
 var _camera_anchors: Dictionary = {}
+var _legacy_model_rotated := false
 var _headlights: Array[SpotLight3D] = []
 var _brake_lights: Array[OmniLight3D] = []
 var _indicators: Array[OmniLight3D] = []
 var _collision_shape: CollisionShape3D = null
 var _cabin_light: OmniLight3D = null
+var _infotainment: Label3D = null
+var _infotainment_elapsed := 0.0
 var _mirror_quad: MeshInstance3D = null
 var _paint_color := Color(0.88, 0.42, 0.12)
 var _paint_custom := false
@@ -107,10 +117,6 @@ func cleanup() -> void:
 			wheel.queue_free()
 	_vehicle_wheels.clear()
 	_wheel_visual_nodes.clear()
-	_wheel_visual_bases.clear()
-	_steering_visual_nodes.clear()
-	_steering_visual_bases.clear()
-	_wheel_spin_angles.clear()
 	if model != null and is_instance_valid(model):
 		model.queue_free()
 	model = null
@@ -130,6 +136,9 @@ func cleanup() -> void:
 		if wp != null and is_instance_valid(wp):
 			wp.queue_free()
 	_wiper_pivots.clear()
+	for anchor in _camera_anchors.values():
+		if is_instance_valid(anchor):
+			anchor.queue_free()
 	_camera_anchors.clear()
 	for hl in _headlights:
 		if hl != null and is_instance_valid(hl):
@@ -154,6 +163,9 @@ func cleanup() -> void:
 	if _cabin_light != null and is_instance_valid(_cabin_light):
 		_cabin_light.queue_free()
 	_cabin_light = null
+	if is_instance_valid(_infotainment):
+		_infotainment.queue_free()
+	_infotainment = null
 	if _mirror_quad != null and is_instance_valid(_mirror_quad):
 		_mirror_quad.queue_free()
 	_mirror_quad = null
@@ -178,7 +190,10 @@ func build(world_builder: WorldBuilder = null, vehicle_definition: VehicleDefini
 	max_contacts_reported = 8
 	linear_damp = 0.025
 	angular_damp = 1.35
-	automatic_transmission = definition.automatic_transmission
+	automatic_transmission = definition.automatic_transmission or definition.electric_motor
+	cruise_rpm = 0.0 if definition.electric_motor else definition.engine_idle_rpm
+	_boost = 0.0
+	_stall_timer = 0.0
 
 	var collision := CollisionShape3D.new()
 	collision.name = "ChassisCollision"
@@ -195,6 +210,7 @@ func build(world_builder: WorldBuilder = null, vehicle_definition: VehicleDefini
 		return
 	model.name = "VehicleModel"
 	add_child(model)
+	_legacy_model_rotated = Geometry.normalize_forward(model, definition.model_prefix)
 	_prepare_paint_materials(model)
 	if not _build_wheels():
 		return
@@ -241,16 +257,13 @@ func _build_wheels() -> bool:
 		visual_root.get_parent().remove_child(visual_root)
 		add_child(wheel)
 		wheel.add_child(visual_root)
-		visual_root.transform = Transform3D(
-			global_transform.basis.inverse() * visual_transform.basis,
-			Vector3(0.0, -rest_length, 0.0)
-		)
+		# VehicleWheel3D updates its transform to the suspension hub and already
+		# includes wheel spin and steering. Its neutral wheel basis has -Z
+		# handedness; compensate in the attached visual, not the physics body.
+		var wheel_basis_correction := Basis(Vector3.RIGHT, Vector3.UP, Vector3.FORWARD)
+		visual_root.transform = Transform3D(wheel_basis_correction * visual_transform.basis, Vector3.ZERO)
 		_vehicle_wheels.append(wheel)
 		_wheel_visual_nodes.append(wheel_visual)
-		_wheel_visual_bases.append(wheel_visual.basis)
-		_wheel_spin_angles.append(0.0)
-		_steering_visual_nodes.append(steering_pivot)
-		_steering_visual_bases.append(steering_pivot.basis if steering_pivot != null else Basis.IDENTITY)
 	return true
 
 func _wheel_is_driven(is_front: bool) -> bool:
@@ -264,11 +277,9 @@ func _wheel_is_driven(is_front: bool) -> bool:
 	return false
 
 func _build_camera_anchors() -> void:
-	var anchor_root := _find_model_node(String(definition.model_prefix))
-	if anchor_root == null:
-		anchor_root = model
+	var anchor_root := self
 	var half_length := definition.dimensions_m.z * 0.5
-	_add_camera_anchor(anchor_root, &"cockpit", definition.driver_eye_position)
+	_add_camera_anchor(anchor_root, &"cockpit", Geometry.driver_eye(definition, _legacy_model_rotated))
 	_add_camera_anchor(anchor_root, &"chase", Vector3(0.0, maxf(1.85, definition.dimensions_m.y * 1.35), half_length + 3.6))
 	_add_camera_anchor(anchor_root, &"bonnet", Vector3(0.0, definition.dimensions_m.y * 0.78, -half_length * 0.32))
 	_add_camera_anchor(anchor_root, &"bumper", Vector3(0.0, definition.dimensions_m.y * 0.36, -half_length * 0.58))
@@ -323,6 +334,23 @@ func _resolve_animated_model_nodes() -> void:
 	if _brake_pedal_node != null:
 		_brake_pedal_base = _brake_pedal_node.basis
 	_build_windshield_wipers()
+	_build_infotainment()
+
+func _build_infotainment() -> void:
+	var screen := _find_model_node(String(definition.model_prefix) + ".infotainment")
+	if screen == null:
+		return
+	_infotainment = Label3D.new()
+	_infotainment.name = "LiveVehicleDisplay"
+	_infotainment.font_size = 22
+	_infotainment.pixel_size = 0.00125
+	_infotainment.outline_size = 0
+	_infotainment.modulate = Color(0.68, 0.91, 0.98)
+	_infotainment.shaded = false
+	_infotainment.layers = PLAYER_RENDER_LAYER
+	_infotainment.position = to_local(screen.global_position) + Vector3(0, 0, 0.014)
+	add_child(_infotainment)
+	_infotainment_elapsed = 0.1
 
 func _build_windshield_wipers() -> void:
 	var wiper_mat := StandardMaterial3D.new()
@@ -339,6 +367,7 @@ func _build_windshield_wipers() -> void:
 		abox.size = Vector3(0.46, 0.018, 0.022)
 		abox.material = wiper_mat
 		arm.mesh = abox
+		arm.layers = PLAYER_RENDER_LAYER
 		arm.position = Vector3(0.22, 0.04, -0.02)
 		pivot.add_child(arm)
 		add_child(pivot)
@@ -350,7 +379,7 @@ func _find_model_node(target_name: String) -> Node3D:
 	return _find_model_node_recursive(model, target_name.replace(".", "_"))
 
 func _find_model_node_recursive(parent: Node, target_name: String) -> Node3D:
-	if parent.name == target_name and parent is Node3D:
+	if String(parent.name).replace(".", "_") == target_name and parent is Node3D:
 		return parent as Node3D
 	for child in parent.get_children():
 		var found := _find_model_node_recursive(child, target_name)
@@ -417,6 +446,13 @@ func get_gear_display() -> String:
 	return str(gear)
 
 func set_cabin_audio_mode(enabled: bool) -> void:
+	_cabin_camera_active = enabled
+	if is_instance_valid(_mirror_viewport):
+		_mirror_viewport.render_target_update_mode = SubViewport.UPDATE_ALWAYS if enabled else SubViewport.UPDATE_DISABLED
+	if is_instance_valid(_mirror_quad):
+		_mirror_quad.visible = enabled
+	if is_instance_valid(_cabin_light):
+		_cabin_light.visible = enabled and cabin_light_on
 	if _audio_controller != null:
 		_audio_controller.set_cabin_mode(enabled)
 
@@ -438,6 +474,7 @@ func toggle_doors() -> void:
 
 func toggle_ignition() -> void:
 	ignition_on = not ignition_on
+	_stall_timer = 0.0
 	if not ignition_on:
 		engine_force = 0.0
 
@@ -465,17 +502,10 @@ func shift_down() -> void:
 		_shift_event = true
 
 func _physics_process(delta: float) -> void:
+	if not initialized or definition == null:
+		return
 	if _mirror_cam != null:
 		_mirror_cam.global_transform = global_transform * Transform3D(Basis.from_euler(Vector3(0.0, PI, 0.0)), Vector3(0.0, definition.dimensions_m.y * 0.78, 0.25))
-	var speed_mps := linear_velocity.length()
-	if speed_mps > 1.5:
-		var drag_force := -linear_velocity.normalized() * (0.42 * speed_mps * speed_mps)
-		apply_central_force(drag_force)
-		if _throttle < 0.05 and not _is_reversing and gear >= 1:
-			var engine_brake := -linear_velocity.normalized() * (180.0 * float(gear))
-			apply_central_force(engine_brake)
-	if not initialized:
-		return
 	if Input.is_action_just_pressed("ignition"):
 		toggle_ignition()
 	if Input.is_action_just_pressed("transmission_mode"):
@@ -486,8 +516,14 @@ func _physics_process(delta: float) -> void:
 		shift_down()
 	if Input.is_action_just_pressed("headlights"):
 		headlights_on = not headlights_on
+		if not headlights_on:
+			high_beam_on = false
+	if Input.is_action_just_pressed("high_beam"):
+		toggle_high_beam()
+	if Input.is_action_just_pressed("cabin_light"):
+		toggle_cabin_light()
 	if Input.is_action_just_pressed("wipers"):
-		wipers_on = not wipers_on
+		cycle_wipers()
 	if Input.is_action_just_pressed("doors_toggle"):
 		toggle_doors()
 	if Input.is_action_just_pressed("cruise_toggle"):
@@ -532,7 +568,9 @@ func _physics_process(delta: float) -> void:
 	_throttle = move_toward(_throttle, throttle_input, delta * 2.4)
 	var speed_ratio := clampf(speed_mps() / 55.0, 0.0, 1.0)
 	var sens_mult := clampf(input_sensitivity, 0.45, 2.0) * _steer_sens_multiplier
-	var maximum_steer := lerpf(definition.maximum_steer_angle, definition.steering_at_speed, speed_ratio) * sens_mult
+	if driving_profile == DrivingProfile.REALISTIC:
+		sens_mult *= 0.85
+	var maximum_steer := minf(lerpf(definition.maximum_steer_angle, definition.steering_at_speed, speed_ratio) * sens_mult, definition.maximum_steer_angle)
 	_steering = move_toward(_steering, clampf(steer_input, -1.0, 1.0) * maximum_steer, delta * definition.steering_response * sens_mult)
 	steering = _steering
 
@@ -556,18 +594,24 @@ func _physics_process(delta: float) -> void:
 	brake = braking * definition.service_brake_force * wet_grip * _brake_multiplier * effective_brake_health
 	for wheel in _vehicle_wheels:
 		var rear_handbrake := handbrake * definition.handbrake_force * wet_grip * _brake_multiplier * effective_brake_health if not wheel.use_as_steering else 0.0
-		wheel.brake += rear_handbrake
+		wheel.brake = brake + rear_handbrake
 
 	_shift_cooldown = maxf(_shift_cooldown - delta, 0.0)
 	_update_transmission(delta, throttle_input)
-	if braking > 0.01 or not ignition_on:
+	_boost = Powertrain.boost_response(_boost, maxf(_throttle, reverse_input), cruise_rpm / maxf(definition.engine_redline_rpm, 1.0), delta, definition.turbo_spool_seconds)
+	if braking > 0.01 or handbrake > 0.1 or not ignition_on or (ownership_enabled and fuel_level <= 0.0):
 		engine_force = 0.0
 	elif _is_reversing:
 		engine_force = _calculate_engine_force(reverse_input, true) if reverse_input > 0.0 else 0.0
 	else:
 		engine_force = _calculate_engine_force(_throttle * (1.0 - _clutch_input), false)
+	# Explicitly reset wheel torque before per-wheel traction control.
+	for wheel in _vehicle_wheels:
+		if wheel.use_as_traction:
+			wheel.engine_force = engine_force
 	_apply_driving_assists(braking, handbrake)
 	_apply_road_loads()
+	_apply_engine_braking(braking, handbrake, delta)
 	_update_vehicle_lights(delta, braking)
 
 func _detect_road_surface(wet_grip: float) -> void:
@@ -614,48 +658,78 @@ func _apply_driving_assists(braking: float, handbrake: float) -> void:
 
 	if driving_profile == DrivingProfile.HARDCORE:
 		return
-	# TCS: trim wheel spin under hard acceleration on slippery gravel/wet
-	if assists_tcs and _throttle > 0.45 and min_skid < 0.72 and speed_mps() > 1.5 and engine_force != 0.0:
-		tcs_active = true
-		engine_force *= 0.72 if driving_profile == DrivingProfile.ARCADE else 0.85
-	# ABS: flag active modulation under heavy slip braking
-	if assists_abs and braking > 0.40 and min_skid < 0.55 and speed_mps() > 5.0:
-		abs_active = true
-	# ESC: subtle counter-yaw damping when sliding sideways
-	if assists_esc and absf(angular_velocity.y) > 1.25 and speed_mps() > 12.0:
+	# Modulate only driven wheels with poor grip. Keep non-driven wheels out of TCS.
+	if assists_tcs and absf(engine_force) > 1.0:
+		for wheel in _vehicle_wheels:
+			if wheel.use_as_traction and wheel.is_in_contact() and wheel.get_skidinfo() < 0.72:
+				tcs_active = true
+				wheel.engine_force = engine_force * lerpf(0.35, 1.0, clampf(wheel.get_skidinfo() / 0.72, 0.0, 1.0))
+	# ABS must actually reduce brake pressure; never release an intentional handbrake.
+	if assists_abs and braking > 0.40 and speed_mps() > 5.0:
+		for wheel in _vehicle_wheels:
+			if wheel.is_in_contact() and wheel.get_skidinfo() < 0.65 and (wheel.use_as_steering or handbrake < 0.1):
+				abs_active = true
+				wheel.brake *= Powertrain.abs_pressure_scale(wheel.get_skidinfo())
+	# ESC: oppose excessive yaw only while sliding, not ordinary cornering.
+	var local_velocity := global_transform.basis.inverse() * linear_velocity
+	var slip_angle := atan2(absf(local_velocity.x), maxf(absf(local_velocity.z), 0.1))
+	if assists_esc and slip_angle > 0.22 and absf(angular_velocity.y) > 0.65 and speed_mps() > 8.0:
 		esc_active = true
-		var yaw_damp := -angular_velocity.y * mass * (0.42 if driving_profile == DrivingProfile.ARCADE else 0.22)
+		var esc_gain := 0.42 if driving_profile == DrivingProfile.ARCADE else (0.14 if driving_profile == DrivingProfile.REALISTIC else 0.22)
+		var yaw_damp := -angular_velocity.y * mass * esc_gain
 		apply_torque(Vector3(0.0, yaw_damp, 0.0))
 
-func _calculate_engine_force(throttle: float, reversing: bool) -> float:
-	if definition == null or not ignition_on or throttle <= 0.0:
+func _total_drive_ratio(reversing: bool) -> float:
+	if definition == null or definition.forward_gear_ratios.is_empty():
 		return 0.0
-	var ratio := definition.reverse_gear_ratio if reversing else definition.forward_gear_ratios[clampi(gear - 1, 0, definition.forward_gear_ratios.size() - 1)]
-	var rpm_fraction := clampf(cruise_rpm / definition.engine_redline_rpm, 0.0, 1.0)
+	var ratio := definition.reverse_gear_ratio if reversing and not definition.electric_motor else definition.forward_gear_ratios[clampi(gear - 1, 0, definition.forward_gear_ratios.size() - 1)]
+	return ratio * definition.final_drive_ratio * _final_drive_multiplier
+
+func _calculate_engine_force(throttle: float, reversing: bool) -> float:
+	if definition == null or not ignition_on or throttle <= 0.0 or (ownership_enabled and fuel_level <= 0.0):
+		return 0.0
+	var ratio := _total_drive_ratio(reversing)
+	var rpm_fraction := clampf(cruise_rpm / maxf(definition.engine_redline_rpm, 1.0), 0.0, 1.0)
 	var torque_multiplier := definition.torque_curve.sample_baked(rpm_fraction) if definition.torque_curve != null else 1.0
 	var driven_wheel_count := 0
 	for wheel in _vehicle_wheels:
 		if wheel.use_as_traction:
 			driven_wheel_count += 1
 	var health_scale := 0.72 + 0.28 * vehicle_health
-	var output_force := definition.peak_torque_nm * _power_multiplier * _ecu_multiplier * _turbo_multiplier * _exhaust_multiplier * health_scale * torque_multiplier * ratio * (definition.final_drive_ratio * _final_drive_multiplier) * definition.drivetrain_efficiency / definition.wheel_radius_m
-	output_force /= float(maxi(driven_wheel_count, 1))
-	return output_force * throttle if reversing else -output_force * throttle
+	var boost_scale := lerpf(definition.off_boost_torque_fraction, 1.0, _boost)
+	var crank_torque := definition.peak_torque_nm * _power_multiplier * _ecu_multiplier * _turbo_multiplier * _exhaust_multiplier * health_scale * torque_multiplier * boost_scale
+	var output_force := Powertrain.force_per_driven_wheel(crank_torque, ratio, definition.drivetrain_efficiency, definition.wheel_radius_m, driven_wheel_count)
+	var shaft_rpm := Powertrain.coupled_rpm(linear_velocity.dot(-global_transform.basis.z), definition.wheel_radius_m, ratio)
+	var rev_limit := Powertrain.rpm_limiter(maxf(cruise_rpm, shaft_rpm), definition.engine_redline_rpm)
+	var shift_scale := 0.15 if _shift_cooldown > 0.30 and not definition.electric_motor else 1.0
+	output_force *= clampf(throttle, 0.0, 1.0) * rev_limit * shift_scale
+	return output_force if reversing else -output_force
 
 func _update_transmission(delta: float, throttle_input: float) -> void:
-	if definition == null or definition.electric_motor:
-		var motor_ratio := definition.forward_gear_ratios[0] if definition != null else 1.0
-		var motor_rpm := speed_mps() / (2.0 * PI * definition.wheel_radius_m) * 60.0 * motor_ratio * definition.final_drive_ratio
-		cruise_rpm = move_toward(cruise_rpm, clampf(motor_rpm, 0.0, definition.engine_redline_rpm), delta * 4800.0)
+	if definition == null:
+		return
+	if not ignition_on:
+		cruise_rpm = move_toward(cruise_rpm, 0.0, delta * 4000.0)
+		return
+	var forward_speed := linear_velocity.dot(-global_transform.basis.z)
+	var coupled := Powertrain.coupled_rpm(forward_speed, definition.wheel_radius_m, _total_drive_ratio(_is_reversing))
+	if definition.electric_motor:
+		cruise_rpm = move_toward(cruise_rpm, clampf(coupled, 0.0, definition.engine_redline_rpm), delta * 4800.0)
 		gear = 1
 		return
-	var ratio_index := clampi(gear - 1, 0, definition.forward_gear_ratios.size() - 1)
-	var wheel_rpm := speed_mps() / (2.0 * PI * definition.wheel_radius_m) * 60.0
-	var coupled_rpm := wheel_rpm * definition.forward_gear_ratios[ratio_index] * definition.final_drive_ratio
-	var idle_target := definition.engine_idle_rpm + throttle_input * 950.0
-	var target_rpm := maxf(idle_target, coupled_rpm)
-	cruise_rpm = move_toward(cruise_rpm, clampf(target_rpm, definition.engine_idle_rpm, definition.engine_redline_rpm), delta * 4200.0)
-	if not automatic_transmission or _shift_cooldown > 0.0:
+	var idle := definition.engine_idle_rpm
+	var free_rpm := lerpf(idle, definition.engine_redline_rpm * 0.97, throttle_input)
+	var coupled_target := maxf(idle + throttle_input * 950.0, coupled)
+	var target := lerpf(coupled_target, free_rpm, _clutch_input) if not automatic_transmission else coupled_target
+	cruise_rpm = move_toward(cruise_rpm, clampf(target, idle, definition.engine_redline_rpm), delta * 4200.0)
+	# Stall behavior is opt-in via the hardcore profile; normal keyboard driving remains forgiving.
+	if driving_profile == DrivingProfile.HARDCORE and not automatic_transmission and _clutch_input < 0.15 and absf(forward_speed) < 0.7 and throttle_input < 0.08:
+		_stall_timer += delta
+		if _stall_timer > 0.6:
+			ignition_on = false
+	else:
+		_stall_timer = 0.0
+	if not ignition_on or not automatic_transmission or _is_reversing or _shift_cooldown > 0.0:
 		return
 	var upshift_rpm := definition.engine_redline_rpm * (0.83 if throttle_input > 0.65 else 0.72)
 	var downshift_rpm := definition.engine_redline_rpm * 0.31
@@ -673,11 +747,43 @@ func _apply_road_loads() -> void:
 	var speed := horizontal_velocity.length()
 	if speed < 0.25:
 		return
-	var air_density := 1.225
-	var aerodynamic_force := 0.5 * air_density * definition.drag_coefficient * definition.frontal_area_m2 * speed * speed
+	var aerodynamic_force := Powertrain.drag_newtons(speed, definition.drag_coefficient, definition.frontal_area_m2)
 	var extra_surf_drag := 0.045 if current_surface_type == 2 else (0.018 if current_surface_type == 1 else 0.0)
-	var rolling_force := (definition.rolling_resistance + extra_surf_drag) * mass * 9.81
+	var rolling_force := 0.0
+	for wheel in _vehicle_wheels:
+		if wheel.is_in_contact():
+			rolling_force += (definition.rolling_resistance + extra_surf_drag) * mass * 9.81 / maxf(float(_vehicle_wheels.size()), 1.0)
 	apply_central_force(-horizontal_velocity.normalized() * (aerodynamic_force + rolling_force))
+
+func _apply_engine_braking(braking: float, handbrake: float, delta: float) -> void:
+	regeneration_active = false
+	if not ignition_on or _throttle > 0.05 or _clutch_input > 0.15 or braking > 0.05 or handbrake > 0.05 or _shift_cooldown > 0.30:
+		return
+	if engine_force != 0.0:
+		return
+	var forward := -global_transform.basis.z
+	var longitudinal_speed := linear_velocity.dot(forward)
+	var contacts := 0
+	var driven := 0
+	for wheel in _vehicle_wheels:
+		if wheel.use_as_traction:
+			driven += 1
+			if wheel.is_in_contact():
+				contacts += 1
+	if contacts == 0:
+		return
+	var crank_drag := definition.peak_torque_nm * definition.engine_braking_fraction
+	var force := Powertrain.coast_force_newtons(crank_drag, _total_drive_ratio(_is_reversing), longitudinal_speed, definition.wheel_radius_m, definition.drivetrain_efficiency)
+	force *= float(contacts) / maxf(float(driven), 1.0)
+	# Never exceed the force needed to stop in one physics tick.
+	force = minf(force, mass * absf(longitudinal_speed) / maxf(delta, 0.001))
+	apply_central_force(-forward * signf(longitudinal_speed) * force)
+	if definition.electric_motor and ownership_enabled:
+		var capacity := maxf(definition.battery_capacity_kwh, 1.0)
+		var recovered := Powertrain.regenerated_kwh(force, longitudinal_speed, delta, definition.regenerative_efficiency, definition.regenerative_power_kw, (1.0 - fuel_level) * capacity)
+		fuel_level = clampf(fuel_level + recovered / capacity, 0.0, 1.0)
+		recovered_energy_kwh += recovered
+		regeneration_active = recovered > 0.0
 
 func _process(_delta: float) -> void:
 	if not initialized:
@@ -686,9 +792,23 @@ func _process(_delta: float) -> void:
 	odometer_km += dist_km
 	trip_km += dist_km
 	if ownership_enabled:
-		if ignition_on and _throttle > 0.02:
-			var burn := (0.00018 if definition.electric_motor else 0.00032) * _throttle * _delta * _ecu_multiplier
-			fuel_level = maxf(fuel_level - burn, 0.0)
+		if ignition_on and fuel_level > 0.0:
+			var total_force := 0.0
+			for wheel in _vehicle_wheels:
+				if wheel.use_as_traction:
+					total_force += absf(wheel.engine_force)
+			var load_fraction := clampf(total_force * maxf(definition.wheel_radius_m, 0.01) / maxf(definition.peak_torque_nm * absf(_total_drive_ratio(_is_reversing)) * definition.drivetrain_efficiency, 1.0), 0.0, 1.0)
+			var burn := 0.00032 * maxf(load_fraction, 0.025) * _delta * _ecu_multiplier
+			if definition.electric_motor:
+				var mechanical_watts := 0.0
+				for wheel in _vehicle_wheels:
+					if wheel.use_as_traction:
+						var wheel_mps := absf(wheel.get_rpm()) * TAU * definition.wheel_radius_m / 60.0
+						mechanical_watts += absf(wheel.engine_force) * maxf(speed_mps(), wheel_mps)
+				var draw := Powertrain.battery_draw_kwh(mechanical_watts, _delta, definition.electric_system_efficiency, 350.0)
+				burn = draw / maxf(definition.battery_capacity_kwh, 1.0)
+			burn = minf(burn, fuel_level)
+			fuel_level -= burn
 			fuel_consumed_trip_units += burn * 65.0
 		if dist_km > 0.0:
 			tire_wear = clampf(tire_wear + dist_km * (0.0045 if current_surface_type != 0 else 0.0018), 0.0, 1.0)
@@ -717,15 +837,11 @@ func _process(_delta: float) -> void:
 	_shift_event = false
 
 func _update_visual_animation(delta: float) -> void:
-	var spin_axis := Vector3.RIGHT
-	var forward_speed := linear_velocity.dot(-global_transform.basis.z)
-	for index in range(_vehicle_wheels.size()):
-		var wheel_visual := _wheel_visual_nodes[index]
-		_wheel_spin_angles[index] = fposmod(_wheel_spin_angles[index] + forward_speed / definition.wheel_radius_m * delta, TAU)
-		wheel_visual.basis = _wheel_visual_bases[index] * Basis(spin_axis, _wheel_spin_angles[index])
-		var steering_pivot := _steering_visual_nodes[index] as Node3D
-		if steering_pivot != null:
-			steering_pivot.basis = _steering_visual_bases[index] * Basis(Vector3.UP, _vehicle_wheels[index].steering)
+	if is_instance_valid(_infotainment):
+		_infotainment_elapsed += delta
+		if _infotainment_elapsed >= 0.1:
+			_infotainment_elapsed = 0.0
+			_infotainment.text = ("%d km/h\n%s   %d%%" % [roundi(speed_kmh()), get_gear_display(), roundi(fuel_level * 100.0)]) if ignition_on else ""
 	if _steering_wheel_node != null:
 		var lock_angle := definition.steering_turns_lock_to_lock * TAU * 0.5
 		var steering_fraction := _steering / maxf(definition.maximum_steer_angle, 0.001)
@@ -748,16 +864,22 @@ func _update_visual_animation(delta: float) -> void:
 		_throttle_pedal_node.basis = _throttle_pedal_base * Basis(Vector3.RIGHT, deg_to_rad(-18.0 * _throttle))
 	if _brake_pedal_node != null:
 		_brake_pedal_node.basis = _brake_pedal_base * Basis(Vector3.RIGHT, deg_to_rad(-18.0 * _brake_input_live))
-	if wipers_on or _surface_wetness > 0.35:
-		_wiper_phase += delta * (4.8 if _surface_wetness > 0.7 else 3.2)
-		var wiper_ang := sin(_wiper_phase) * 0.42
-		for wp in _wiper_pivots:
-			if wp != null and is_instance_valid(wp):
-				wp.rotation.z = wiper_ang
+	var effective_wiper_mode := wiper_mode
+	if wiper_mode == 4:
+		effective_wiper_mode = 3 if _surface_wetness > 0.7 else (2 if _surface_wetness > 0.35 else (1 if _surface_wetness > 0.12 else 0))
+	wipers_on = effective_wiper_mode > 0
+	var sweep := 0.0
+	if effective_wiper_mode > 0:
+		var period := 3.0 if effective_wiper_mode == 1 else (1.35 if effective_wiper_mode == 2 else 0.82)
+		_wiper_phase = fposmod(_wiper_phase + delta, period)
+		var active_duration := minf(1.15, period)
+		if _wiper_phase < active_duration:
+			sweep = sin(PI * _wiper_phase / active_duration) * 0.85
 	else:
-		for wp in _wiper_pivots:
-			if wp != null and is_instance_valid(wp):
-				wp.rotation.z = move_toward(wp.rotation.z, 0.0, delta * 3.0)
+		_wiper_phase = 0.0
+	for wp in _wiper_pivots:
+		if is_instance_valid(wp):
+			wp.rotation.z = move_toward(wp.rotation.z, sweep, delta * 6.0)
 	_door_anim = move_toward(_door_anim, 1.0 if doors_open else 0.0, delta * 2.8)
 	if _door_left_node != null:
 		_door_left_node.basis = _door_left_base * Basis(Vector3.UP, deg_to_rad(-55.0 * _door_anim))
@@ -777,6 +899,9 @@ func _update_vehicle_lights(delta: float, brake_input: float) -> void:
 	var indicator_on := fmod(_indicator_time, 0.9) < 0.45
 	for headlight in _headlights:
 		headlight.visible = headlights_on
+		headlight.spot_range = 115.0 if high_beam_on else 68.0
+		headlight.light_energy = 2.5 if high_beam_on else 1.6
+		headlight.spot_angle = 19.0 if high_beam_on else 28.0
 	for brake_light in _brake_lights:
 		brake_light.light_energy = 1.0 if brake_input > 0.02 else 0.0
 	for index in range(_indicators.size()):
@@ -786,12 +911,30 @@ func _update_vehicle_lights(delta: float, brake_input: float) -> void:
 	_set_lens_emission("headlamp", headlights_on, Color(0.95, 0.98, 1.0), 3.0)
 	_set_lens_emission("tail", brake_input > 0.02 or headlights_on, Color(1.0, 0.06, 0.02), 3.2 if brake_input > 0.02 else 1.0)
 	_set_lens_emission("reverse", _is_reversing, Color(0.96, 0.98, 1.0), 2.5)
-	var left_sig := indicator_on and (hazard_lights_on or _indicator_side == -1)
-	var right_sig := indicator_on and (hazard_lights_on or _indicator_side == 1)
+	var left_sig := indicator_on and (hazard_lights_on or _indicator_side == (-1 if not _legacy_model_rotated else 1))
+	var right_sig := indicator_on and (hazard_lights_on or _indicator_side == (1 if not _legacy_model_rotated else -1))
 	_set_lens_emission("turn.front.left", left_sig, Color(1.0, 0.45, 0.02), 2.8)
 	_set_lens_emission("turn.rear.left", left_sig, Color(1.0, 0.45, 0.02), 2.8)
 	_set_lens_emission("turn.front.right", right_sig, Color(1.0, 0.45, 0.02), 2.8)
 	_set_lens_emission("turn.rear.right", right_sig, Color(1.0, 0.45, 0.02), 2.8)
+
+func toggle_high_beam() -> void:
+	high_beam_on = not high_beam_on
+	if high_beam_on:
+		headlights_on = true
+
+func toggle_cabin_light() -> void:
+	cabin_light_on = not cabin_light_on
+	if is_instance_valid(_cabin_light):
+		_cabin_light.visible = _cabin_camera_active and cabin_light_on
+
+func cycle_wipers() -> void:
+	wiper_mode = (wiper_mode + 1) % 5
+	_wiper_phase = 0.0
+	wipers_on = wiper_mode in [1, 2, 3] or (wiper_mode == 4 and _surface_wetness > 0.12)
+
+func get_wiper_mode_name() -> String:
+	return ["OFF", "INT", "LOW", "HIGH", "AUTO"][clampi(wiper_mode, 0, 4)]
 
 func toggle_cruise_control() -> void:
 	if not ignition_on or _is_reversing or parking_brake_on:
@@ -1028,11 +1171,11 @@ func get_customization() -> Dictionary:
 func apply_customization(data: Dictionary) -> void:
 	if data.is_empty():
 		return
-	driving_profile = int(data.get("driving_profile", DrivingProfile.SIMULATION))
+	driving_profile = clampi(int(data.get("driving_profile", DrivingProfile.SIMULATION)), 0, 3)
 	vehicle_health = clampf(float(data.get("vehicle_health", 1.0)), 0.2, 1.0)
 	tire_wear = clampf(float(data.get("tire_wear", 0.0)), 0.0, 1.0)
 	brake_wear = clampf(float(data.get("brake_wear", 0.0)), 0.0, 1.0)
-	fuel_level = clampf(float(data.get("fuel_level", fuel_level)), 0.05, 1.0)
+	fuel_level = clampf(float(data.get("fuel_level", fuel_level)), 0.0, 1.0)
 	odometer_km = maxf(float(data.get("odometer_km", odometer_km)), 0.0)
 	set_license_plate(String(data.get("license_plate", license_plate)))
 	apply_extended_tuning(
@@ -1100,7 +1243,7 @@ func set_paint_color(color: Color) -> void:
 	else:
 		push_error("Vehicle has no matching customizable paint material: " + String(definition.identifier))
 
-enum DrivingProfile { ARCADE, SIMULATION, HARDCORE }
+enum DrivingProfile { ARCADE, SIMULATION, HARDCORE, REALISTIC }
 
 var driving_profile: int = DrivingProfile.SIMULATION
 var _power_multiplier := 1.0
@@ -1138,10 +1281,13 @@ func _ensure_mirror_rig() -> void:
 	_mirror_viewport = SubViewport.new()
 	_mirror_viewport.name = "RearMirrorViewport"
 	_mirror_viewport.size = Vector2i(320, 144)
-	_mirror_viewport.render_target_update_mode = SubViewport.UPDATE_ALWAYS
+	_mirror_viewport.own_world_3d = false
+	_mirror_viewport.render_target_update_mode = SubViewport.UPDATE_DISABLED
 	_mirror_cam = Camera3D.new()
 	_mirror_cam.name = "RearMirrorCamera"
 	_mirror_cam.fov = 58.0
+	_mirror_cam.cull_mask = _mirror_cam.cull_mask & ~PLAYER_RENDER_LAYER
+	_mirror_cam.current = true
 	_mirror_viewport.add_child(_mirror_cam)
 	add_child(_mirror_viewport)
 
@@ -1149,11 +1295,13 @@ func _ensure_mirror_rig() -> void:
 	_mirror_material.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
 	_mirror_material.albedo_texture = _mirror_viewport.get_texture()
 	_mirror_material.uv1_scale = Vector3(-1.0, 1.0, 1.0)
+	_mirror_material.uv1_offset = Vector3(1.0, 0.0, 0.0)
 
 	var cabin_light := OmniLight3D.new()
 	cabin_light.name = "CockpitAmbientLight"
 	cabin_light.light_color = Color(1.0, 0.88, 0.72)
 	cabin_light.light_energy = 0.28
+	cabin_light.visible = false
 	cabin_light.omni_range = 1.4
 	cabin_light.position = Vector3(0.0, definition.dimensions_m.y * 0.76, -0.1)
 	add_child(cabin_light)
@@ -1162,11 +1310,14 @@ func _ensure_mirror_rig() -> void:
 	var mirror_quad := MeshInstance3D.new()
 	mirror_quad.name = "RearMirrorGlass"
 	var quad := QuadMesh.new()
-	quad.size = Vector2(0.165, 0.044)
+	quad.size = Vector2(0.22, 0.065)
 	quad.material = _mirror_material
 	mirror_quad.mesh = quad
+	mirror_quad.layers = PLAYER_RENDER_LAYER
+	mirror_quad.visible = false
 	# Center inside the windshield top-center interior mirror housing
-	mirror_quad.position = Vector3(-0.028, definition.driver_eye_position.y + 0.066, definition.driver_eye_position.z - 0.62)
+	var eye := Geometry.driver_eye(definition, _legacy_model_rotated)
+	mirror_quad.position = Vector3(0.0, eye.y + 0.066, eye.z - 0.48)
 	mirror_quad.rotation_degrees = Vector3(-10.0, -8.0, 0.0)
 	add_child(mirror_quad)
 	_mirror_quad = mirror_quad
@@ -1175,6 +1326,7 @@ func _prepare_paint_materials(parent: Node) -> void:
 	_ensure_mirror_rig()
 	if parent is MeshInstance3D:
 		var mesh_instance := parent as MeshInstance3D
+		mesh_instance.layers = PLAYER_RENDER_LAYER
 		if mesh_instance.mesh != null:
 			for surface in range(mesh_instance.mesh.get_surface_count()):
 				var material := mesh_instance.get_active_material(surface) as StandardMaterial3D
@@ -1182,7 +1334,8 @@ func _prepare_paint_materials(parent: Node) -> void:
 					continue
 				var mat_name := material.resource_name.to_lower()
 				if "mirror" in mat_name and _mirror_material != null:
-					mesh_instance.set_surface_override_material(surface, _mirror_material)
+					# Mirror textures are only applied to the dedicated cockpit display.
+					pass
 				elif ".light." in mat_name:
 					var lmat := material.duplicate() as StandardMaterial3D
 					mesh_instance.set_surface_override_material(surface, lmat)
@@ -1248,4 +1401,7 @@ func reset_to_route() -> void:
 	_steering = 0.0
 	_is_reversing = false
 	gear = 1
-	cruise_rpm = definition.engine_idle_rpm if definition != null else 850.0
+	_boost = 0.0
+	_stall_timer = 0.0
+	_shift_cooldown = 0.0
+	cruise_rpm = (0.0 if definition.electric_motor else definition.engine_idle_rpm) if definition != null else 850.0

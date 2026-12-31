@@ -2,12 +2,16 @@ import bpy
 import bmesh
 import math
 import os
+import sys
+import argparse
+from pathlib import Path
 from mathutils import Vector, Matrix, Euler
 
-GLB_DIR = r"C:\Users\Asus\OneDrive\Desktop\Game\godot-project\assets\vehicles\catalog"
-RES_DIR = r"C:\Users\Asus\OneDrive\Desktop\Game\godot-project\resources\vehicles"
-os.makedirs(GLB_DIR, exist_ok=True)
-os.makedirs(RES_DIR, exist_ok=True)
+# Portable CLI; do not silently overwrite tuned resource definitions.
+PROJECT_DIR = Path(__file__).resolve().parents[1] / "godot-project"
+GLB_DIR = None
+RES_DIR = None
+WRITE_DEFINITIONS = False
 
 # 30 Blender-generated distinct vehicles + 3 existing CC0 GLBs = 33 total distinct vehicles
 CATALOG = [
@@ -78,7 +82,7 @@ def make_mat(name, base_color, roughness=0.4, metallic=0.1, emission=None, emiss
     return mat
 
 
-def add_box(bm, size, center, mat_idx=0, rot_euler=(0.0, 0.0, 0.0)):
+def add_box(bm, size, center, mat_idx=0, rot_euler=(0.0, 0.0, 0.0), bevel=0.0):
     sx, sy, sz = size
     mat = (
         Matrix.Translation(Vector(center))
@@ -86,9 +90,119 @@ def add_box(bm, size, center, mat_idx=0, rot_euler=(0.0, 0.0, 0.0)):
         @ Matrix.Diagonal(Vector((sx, sy, sz, 1.0)))
     )
     ret = bmesh.ops.create_cube(bm, size=1.0, matrix=mat)
-    for v in ret["verts"]:
-        for f in v.link_faces:
+    verts = list(ret["verts"])
+    faces = {f for v in verts for f in v.link_faces}
+    for f in faces:
+        f.material_index = mat_idx
+    if bevel > 0:
+        edges = {e for v in verts for e in v.link_edges}
+        result = bmesh.ops.bevel(bm, geom=list(edges), offset=min(bevel, min(size)*0.35),
+                                segments=3, affect='EDGES', clamp_overlap=True)
+        for f in result.get("faces", []):
             f.material_index = mat_idx
+
+
+def add_torus(bm, radius, tube, center, mat_idx, rot_euler=(0.0, 0.0, 0.0), major_segments=32, minor_segments=8):
+    """A hollow, rounded tire or steering rim, rather than a solid cylinder."""
+    transform = Matrix.Translation(Vector(center)) @ Euler(rot_euler, "XYZ").to_matrix().to_4x4()
+    rings = []
+    for i in range(major_segments):
+        a = math.tau * i / major_segments
+        ring = []
+        for j in range(minor_segments):
+            b = math.tau * j / minor_segments
+            point = Vector(((radius+tube*math.cos(b))*math.cos(a),
+                            (radius+tube*math.cos(b))*math.sin(a), tube*math.sin(b)))
+            ring.append(bm.verts.new(transform @ point))
+        rings.append(ring)
+    for i in range(major_segments):
+        for j in range(minor_segments):
+            face = bm.faces.new((rings[i][j], rings[(i+1)%major_segments][j],
+                                 rings[(i+1)%major_segments][(j+1)%minor_segments],
+                                 rings[i][(j+1)%minor_segments]))
+            face.material_index = mat_idx
+            face.smooth = True
+
+
+def add_quad(bm, coords, material):
+    face=bm.faces.new([bm.verts.new(x) for x in coords])
+    face.material_index=material
+
+
+def add_beam(bm, start, end, width, material):
+    a,b=Vector(start),Vector(end)
+    direction=b-a
+    rotation=direction.to_track_quat('Z','Y').to_euler()
+    add_box(bm,(width,width,direction.length),tuple((a+b)*.5),material,tuple(rotation),bevel=width*.2)
+
+
+def greenhouse(bm,w,center,length,base_z,roof_z,is_comm):
+    # Tapered cabin with separated glass faces, swept A/C pillars and roof rails.
+    base_front=center-length*.48
+    base_back=center+length*.48
+    top_front=base_front+length*(.07 if is_comm else .22)
+    top_back=base_back-length*(.04 if is_comm else .14)
+    bottom_w=w*.49
+    top_w=w*(.46 if is_comm else .39)
+    top_z=roof_z-.065
+    a=(-bottom_w,base_front,base_z); b=(bottom_w,base_front,base_z)
+    c=(bottom_w,base_back,base_z); d=(-bottom_w,base_back,base_z)
+    A=(-top_w,top_front,top_z); B=(top_w,top_front,top_z)
+    C=(top_w,top_back,top_z); D=(-top_w,top_back,top_z)
+    add_quad(bm,[a,b,B,A],3); add_quad(bm,[b,c,C,B],3)
+    add_quad(bm,[c,d,D,C],3); add_quad(bm,[d,a,A,D],3)
+    for low,high in ((a,A),(b,B),(c,C),(d,D)):
+        add_beam(bm,low,high,.052 if not is_comm else .075,0)
+    for side in (-1,1):
+        add_beam(bm,(side*bottom_w,center,base_z),(side*top_w,(top_front+top_back)*.5,top_z),.045,4)
+        add_beam(bm,(side*bottom_w,base_front,base_z),(side*bottom_w,base_back,base_z),.041,4)
+    for left,right in ((A,B),(B,C),(C,D),(D,A)):
+        add_beam(bm,left,right,.055,0)
+    add_box(bm,(top_w*2.06,top_back-top_front+.03,.09),(0,(top_front+top_back)*.5,roof_z-.04),0,bevel=.037)
+
+
+def make_curved_shell(prefix, width, length, lower, belt, wheelbase, wheel_radius, materials, parent):
+    """Original low-poly lofted body with actual wheel arch openings."""
+    bm = bmesh.new()
+    span = belt-lower
+    # Rounded bumper ends and proud wheel shoulders; front is Blender -Y.
+    stations = [(-.50,.82,.58),(-.46,.94,.86),(-.38,1.00,1.0),(-.22,1.00,1.0),
+                (0.0,.98,1.0),(.22,1.00,1.0),(.38,1.0,.96),(.46,.94,.85),(.50,.82,.63)]
+    # Cross-section follows a shallow undercut, broad shoulder and curved bonnet.
+    profile = [(-.42,0.0),(-.48,.14),(-.50,.46),(-.49,.74),(-.43,.94),
+               (-.28,1.0),(0.0,1.03),(.28,1.0),(.43,.94),(.49,.74),
+               (.50,.46),(.48,.14),(.42,0.0),(0.0,0.0)]
+    rings=[]
+    for y,wf,hf in stations:
+        rings.append([bm.verts.new((x*width*wf,y*length,lower+z*span*hf)) for x,z in profile])
+    for n in range(len(rings)-1):
+        for j in range(len(profile)):
+            f=bm.faces.new((rings[n][j],rings[n+1][j],rings[n+1][(j+1)%len(profile)],rings[n][(j+1)%len(profile)]))
+            f.material_index=0
+            f.smooth=True
+    bm.faces.new(tuple(reversed(rings[0])))
+    bm.faces.new(tuple(rings[-1]))
+    shell=make_mesh_object(prefix+".curved_shell",bm,materials,parent=parent)
+    bpy.context.view_layer.objects.active=shell
+    for side in (-1,1):
+        for axle in (-wheelbase*.5,wheelbase*.5):
+            bpy.ops.mesh.primitive_cylinder_add(vertices=40,radius=wheel_radius*1.105,
+                depth=width*.45,location=(side*width*.49,axle,wheel_radius),
+                rotation=(0,math.pi*.5,0))
+            cutter=bpy.context.object
+            bpy.context.view_layer.objects.active=shell
+            mod=shell.modifiers.new("Wheel arch","BOOLEAN")
+            mod.operation='DIFFERENCE'
+            mod.solver='EXACT'
+            mod.object=cutter
+            bpy.ops.object.modifier_apply(modifier=mod.name)
+            bpy.data.objects.remove(cutter,do_unlink=True)
+    bevel=shell.modifiers.new("Panel edge rounding","BEVEL")
+    bevel.width=.012
+    bevel.segments=2
+    bpy.context.view_layer.objects.active=shell
+    bpy.ops.object.modifier_apply(modifier=bevel.name)
+    return shell
 
 
 def add_cylinder(bm, radius1, radius2, depth, segments, center, mat_idx=0, rot_euler=(0.0, 0.0, 0.0)):
@@ -136,7 +250,7 @@ def build_vehicle(spec):
     hl_mat = make_mat(f"{prefix}.light.headlamp.left", (0.98, 0.96, 0.88), roughness=0.15)
     tl_mat = make_mat(f"{prefix}.light.tail.left", (0.76, 0.06, 0.04), roughness=0.2)
     rev_mat = make_mat(f"{prefix}.light.reverse.left", (0.92, 0.94, 0.96), roughness=0.2)
-    dial_mat = make_mat(f"{prefix}.dial", (0.07, 0.09, 0.12), roughness=0.28, emission=(0.70, 0.88, 0.98), emission_strength=0.55)
+    dial_mat = make_mat(f"{prefix}.dial", (0.025, 0.035, 0.045), roughness=0.4, emission=(0.06, 0.10, 0.13), emission_strength=0.12)
     needle_mat = make_mat(f"{prefix}.needle", (0.98, 0.36, 0.06), roughness=0.25, emission=(0.98, 0.36, 0.06), emission_strength=0.9)
     caliper_mat = make_mat(f"{prefix}.caliper", (0.82, 0.10, 0.08) if cat in ("sports", "supercar") else (0.78, 0.62, 0.10), roughness=0.35, metallic=0.4)
     disc_mat = make_mat(f"{prefix}.disc", (0.58, 0.60, 0.62), roughness=0.32, metallic=0.85)
@@ -154,22 +268,24 @@ def build_vehicle(spec):
 
     bm = bmesh.new()
     # Chassis & bumpers + side rockers
-    add_box(bm, (w * 0.94, l * 0.94, belt_z - ground_clear), (0.0, 0.0, ground_clear + (belt_z - ground_clear) * 0.5), 0)
-    add_box(bm, (w * 0.98, 0.22, 0.26), (0.0, -l * 0.48, ground_clear + 0.15), 4)
-    add_box(bm, (w * 0.98, 0.22, 0.26), (0.0, l * 0.48, ground_clear + 0.15), 4)
+    make_curved_shell(prefix,w*0.97,l*0.98,ground_clear,belt_z,wb,wr,mats,root)
+    add_box(bm, (w * 0.87, 0.15, 0.19), (0.0, -l * 0.46, ground_clear + 0.13), 4, bevel=0.035)
+    add_box(bm, (w * 0.87, 0.15, 0.19), (0.0, l * 0.46, ground_clear + 0.13), 4, bevel=0.035)
     add_box(bm, (w * 0.96, l * 0.66, 0.12), (0.0, 0.0, ground_clear + 0.04), 4)
 
     # Grille & Chrome Accent Bar
-    add_box(bm, (w * 0.56, 0.06, 0.24), (0.0, -l * 0.475, ground_clear + 0.30), 4)
-    add_box(bm, (w * 0.60, 0.04, 0.04), (0.0, -l * 0.48, ground_clear + 0.37), 5)
+    add_box(bm,(w*.54,.045,.16),(0,-l*.47,ground_clear+.25),4,bevel=.025)
+    for i in range(5):
+        add_box(bm,(w*.49,.015,.009),(0,-l*.496,ground_clear+.19+i*.025),5,bevel=.004)
+    add_box(bm,(w*.50,.02,.018),(0,-l*.484,ground_clear+.34),5,bevel=.006)
 
     # Distinct greenhouse / cabin proportions per category
     gh_y0 = 0.04
     gh_len = l * 0.44
     gh_w = w * 0.82
     if cat == "hatchback":
-        gh_y0 = l * 0.14
-        gh_len = l * 0.48
+        gh_y0 = l * 0.03
+        gh_len = l * 0.60
     elif cat in ("compact_suv", "suv_full", "offroad"):
         gh_y0 = l * 0.10
         gh_len = l * 0.54
@@ -196,16 +312,7 @@ def build_vehicle(spec):
         gh_w = w * 0.94
 
     gh_h = cabin_top_z - belt_z
-    add_box(bm, (gh_w, gh_len * 0.94, 0.08), (0.0, gh_y0, cabin_top_z - 0.04), 0)
-    for px in (-gh_w * 0.47, gh_w * 0.47):
-        tilt_f = 0.10 if is_comm else 0.28
-        add_box(bm, (0.07, 0.09, gh_h), (px, gh_y0 - gh_len * 0.46, belt_z + gh_h * 0.5), 4, (tilt_f, 0.0, 0.0))
-        add_box(bm, (0.08, 0.10, gh_h), (px, gh_y0 + gh_len * 0.46, belt_z + gh_h * 0.5), 0, (-0.14 if not is_comm else 0.0, 0.0, 0.0))
-    # Clear Windshield + Rear & Side Windows
-    add_box(bm, (gh_w * 0.92, 0.02, gh_h * 0.88), (0.0, gh_y0 - gh_len * 0.47, belt_z + gh_h * 0.48), 3, (0.10 if is_comm else 0.28, 0.0, 0.0))
-    add_box(bm, (gh_w * 0.90, 0.02, gh_h * 0.84), (0.0, gh_y0 + gh_len * 0.47, belt_z + gh_h * 0.48), 3, (-0.14 if not is_comm else 0.0, 0.0, 0.0))
-    for sx in (-gh_w * 0.49, gh_w * 0.49):
-        add_box(bm, (0.02, gh_len * 0.80, gh_h * 0.82), (sx, gh_y0, belt_z + gh_h * 0.48), 3)
+    greenhouse(bm,gh_w,gh_y0,gh_len,belt_z,cabin_top_z,is_comm)
 
     if cat in ("compact_suv", "suv_full", "offroad"):
         for rx in (-w * 0.34, w * 0.34):
@@ -230,28 +337,52 @@ def build_vehicle(spec):
     eye_y_godot = ground_clear + (h - ground_clear) * 0.74
     dash_y_bl = gh_y0 - gh_len * 0.34
     driver_x = -0.36 if not is_comm else -w * 0.24
-    add_box(bm, (w * 0.78, 0.32, 0.24), (0.0, dash_y_bl, eye_y_godot - 0.32), 1)
-    add_box(bm, (0.50, 0.08, 0.18), (driver_x, dash_y_bl - 0.04, eye_y_godot - 0.18), 11)
+    add_box(bm, (w * 0.78, 0.32, 0.24), (0.0, dash_y_bl, eye_y_godot - 0.32), 1, bevel=.065)
+    add_box(bm, (w * 0.74, 0.018, 0.025), (0.0,dash_y_bl+.168,eye_y_godot-.27), 5, bevel=.005)
+    # Vents, center display, control buttons and knobs facing the occupants.
+    for x in (-w*.31, -0.09, 0.09, w*.31):
+        add_box(bm,(.145,.035,.07),(x,dash_y_bl+.18,eye_y_godot-.25),4,bevel=.01)
+        for z in (-.019,0.0,.019):
+            add_box(bm,(.12,.012,.008),(x,dash_y_bl+.204,eye_y_godot-.25+z),5)
+    add_box(bm,(.27,.035,.15),(0.0,dash_y_bl+.10,eye_y_godot-.08),4,bevel=.014)
+    screen_bm=bmesh.new()
+    add_box(screen_bm,(.245,.012,.124),(0,0,0),11,bevel=.006)
+    make_mesh_object(f"{prefix}.infotainment",screen_bm,mats,(0.0,dash_y_bl+.125,eye_y_godot-.08),root)
+    for x in (-.082,0.0,.082):
+        add_cylinder(bm,.025,.025,.022,16,(x,dash_y_bl+.185,eye_y_godot-.36),5,(math.pi*.5,0,0))
+    for x in (-driver_x,driver_x):
+        for dx in (-.19,.19):
+            add_box(bm,(.065,.40,.11),(x+dx,dash_y_bl+.48,ground_clear+.31),2,bevel=.029)
+    add_box(bm, (.49,.08,.20),(driver_x,dash_y_bl-.04,eye_y_godot-.18),4,bevel=.025)
+    for dial_x,rad in ((driver_x-.14,.068),(driver_x,.075),(driver_x+.14,.068)):
+        add_cylinder(bm,rad,rad,.018,32,(dial_x,dash_y_bl+.010,eye_y_godot-.18),11,(math.pi*.5,0,0))
+        add_torus(bm,rad,.004,(dial_x,dash_y_bl+.024,eye_y_godot-.18),5,(math.pi*.5,0,0))
+        for i in range(13):
+            ang=math.radians(-135+i*22.5)
+            add_box(bm,(.003,.005,.012),(dial_x+math.sin(ang)*rad*.84,dash_y_bl+.029,eye_y_godot-.18+math.cos(ang)*rad*.84),5,(0,ang,0))
     # Center console + shifter + passenger infotainment screen
     add_box(bm, (0.24, 0.72, 0.22), (0.0, dash_y_bl + 0.38, ground_clear + 0.32), 1)
     add_cylinder(bm, 0.015, 0.028, 0.22, 8, (0.0, dash_y_bl + 0.32, ground_clear + 0.50), 5, (0.12, 0.0, 0.0))
     # Seats (Driver & Front Passenger)
-    add_box(bm, (0.46, 0.50, 0.16), (driver_x, dash_y_bl + 0.46, ground_clear + 0.24), 2)
-    add_box(bm, (0.46, 0.50, 0.16), (-driver_x, dash_y_bl + 0.46, ground_clear + 0.24), 2)
-    add_box(bm, (0.44, 0.14, 0.58), (driver_x, dash_y_bl + 0.68, ground_clear + 0.56), 2)
-    add_box(bm, (0.44, 0.14, 0.58), (-driver_x, dash_y_bl + 0.68, ground_clear + 0.56), 2)
+    add_box(bm, (0.46, 0.50, 0.16), (driver_x, dash_y_bl + 0.46, ground_clear + 0.24), 2, bevel=.055)
+    add_box(bm, (0.46, 0.50, 0.16), (-driver_x, dash_y_bl + 0.46, ground_clear + 0.24), 2, bevel=.055)
+    add_box(bm, (0.44, 0.14, 0.58), (driver_x, dash_y_bl + 0.68, ground_clear + 0.56), 2, bevel=.048)
+    add_box(bm, (0.44, 0.14, 0.58), (-driver_x, dash_y_bl + 0.68, ground_clear + 0.56), 2, bevel=.048)
+    for x in (-driver_x,driver_x):
+        add_box(bm,(.24,.13,.17),(x,dash_y_bl+.68,ground_clear+.91),2,bevel=.04)
     # Rear-view mirror frame
     add_box(bm, (0.18, 0.05, 0.06), (0.0, dash_y_bl - 0.08, eye_y_godot + 0.06), 4)
 
     # Exterior Lights + Side-View Mirrors with Reflective Chrome Faces + Exhausts
     for lx, t_mat in ((-w * 0.35, 15), (w * 0.35, 16)):
-        add_box(bm, (0.26, 0.08, 0.13), (lx, -l * 0.47, belt_z - 0.08), 8)
-        add_box(bm, (0.28, 0.08, 0.12), (lx, l * 0.47, belt_z - 0.05), 9)
-        add_box(bm, (0.12, 0.08, 0.08), (lx * 1.12, l * 0.47, belt_z - 0.05), t_mat)
-        add_box(bm, (0.10, 0.08, 0.06), (lx * 0.80, l * 0.47, belt_z - 0.14), 10)
+        add_box(bm,(.30,.09,.11),(lx,-l*.444,belt_z-.16),4,(math.radians(12),0,0),bevel=.026)
+        add_box(bm,(.255,.04,.071),(lx,-l*.458,belt_z-.155),8,(math.radians(12),0,0),bevel=.014)
+        add_box(bm,(.27,.032,.075),(lx,l*.478,belt_z-.11),9,bevel=.012)
+        add_box(bm,(.08,.027,.026),(lx*1.12,l*.484,belt_z-.135),t_mat,bevel=.005)
+        add_box(bm,(.065,.025,.025),(lx*.80,l*.48,belt_z-.145),10,bevel=.004)
         # Side mirrors with chrome reflective back plate facing driver
-        add_box(bm, (0.15, 0.10, 0.10), (lx * 1.46, dash_y_bl + 0.04, belt_z + 0.10), 0)
-        add_box(bm, (0.13, 0.02, 0.08), (lx * 1.46, dash_y_bl + 0.095, belt_z + 0.10), 5)
+        add_box(bm,(.16,.12,.085),(lx*1.46,dash_y_bl+.04,belt_z+.10),0,bevel=.028)
+        add_box(bm,(.13,.018,.062),(lx*1.46,dash_y_bl+.1,belt_z+.10),5,bevel=.018)
     if not spec["ev"]:
         add_cylinder(bm, 0.045, 0.045, 0.18, 8, (-w * 0.24, l * 0.48, ground_clear + 0.08), 5, (math.pi * 0.5, 0.0, 0.0))
 
@@ -268,17 +399,17 @@ def build_vehicle(spec):
     # Openable Left & Right Front Doors (pivoted cleanly at front A-pillar)
     for dside, dname in ((-1.0, "left"), (1.0, "right")):
         dbm = bmesh.new()
-        add_box(dbm, (0.08, gh_len * 0.54, (belt_z - ground_clear) * 0.85), (0.0, gh_len * 0.27, 0.0), 0)
-        add_box(dbm, (0.09, 0.16, 0.05), (dside * 0.03, gh_len * 0.45, 0.08), 5)
+        add_box(dbm,(.034,gh_len*.5,(belt_z-ground_clear)*.77),(0,gh_len*.25,0),0,bevel=.012)
+        add_box(dbm,(.027,.12,.024),(dside*.022,gh_len*.43,.10),5,bevel=.008)
         add_box(dbm, (0.04, gh_len * 0.48, (belt_z - ground_clear) * 0.65), (-dside * 0.04, gh_len * 0.27, 0.0), 1)
         make_mesh_object(f"{prefix}.door.{dname}", dbm, mats, (dside * w * 0.47, dash_y_bl + 0.04, ground_clear + (belt_z - ground_clear) * 0.52), root)
 
     # Openable Hood (Bonnet) & Trunk (Boot) where practical
-    if not is_comm:
+    if not is_comm and vid != "breeze_hatch_gl":
         hbm = bmesh.new()
         hood_len = l * 0.30
-        add_box(hbm, (w * 0.84, hood_len, 0.06), (0.0, -hood_len * 0.5, 0.0), 0)
-        make_mesh_object(f"{prefix}.hood", hbm, mats, (0.0, dash_y_bl - 0.16, belt_z + 0.02), root)
+        add_box(hbm,(w*.76,hood_len*.78,.025),(0,-hood_len*.39,0),0,bevel=.009)
+        make_mesh_object(f"{prefix}.hood", hbm, mats, (0.0,dash_y_bl-.16,belt_z-.015),root)
         if cat in ("sedan", "luxury", "hybrid", "sports", "supercar"):
             tbm = bmesh.new()
             trunk_len = l * 0.20
@@ -287,11 +418,12 @@ def build_vehicle(spec):
 
     # Animated Cockpit Controls: Steering, Speed Needle, RPM Needle, Fuel Needle, Throttle & Brake Pedals
     sw_bm = bmesh.new()
-    add_cylinder(sw_bm, 0.17, 0.17, 0.035, 18, (0.0, 0.0, 0.0), 4, (math.pi * 0.5, 0.0, 0.0))
-    add_box(sw_bm, (0.30, 0.03, 0.04), (0.0, 0.0, 0.0), 5)
-    add_box(sw_bm, (0.04, 0.03, 0.15), (0.0, 0.0, -0.07), 5)
-    sw_obj = make_mesh_object(f"{prefix}.steering", sw_bm, mats, (driver_x, dash_y_bl + 0.18, eye_y_godot - 0.22), root)
-    sw_obj.rotation_euler = Euler((math.radians(-68.0), 0.0, 0.0), "XYZ")
+    add_torus(sw_bm,.158,.018,(0,0,0),4,(0,0,0),40,10)
+    add_cylinder(sw_bm,.061,.070,.045,24,(0,0,0),4,(0,0,0))
+    add_box(sw_bm, (.29,.045,.028),(0,0,0),4,bevel=.011)
+    add_box(sw_bm, (.045,.14,.028),(0,-.07,0),5,bevel=.008)
+    sw_obj = make_mesh_object(f"{prefix}.steering", sw_bm, mats, (driver_x, dash_y_bl + 0.24, eye_y_godot - 0.15), root)
+    sw_obj.rotation_euler = Euler((math.radians(68.0), 0.0, 0.0), "XYZ")
 
     for nname, ox in (("needle.speed", driver_x), ("needle.rpm", driver_x + 0.14), ("needle.fuel", driver_x - 0.14)):
         nd_bm = bmesh.new()
@@ -313,7 +445,12 @@ def build_vehicle(spec):
     ]
     for cname, is_front, wx, wy in corners:
         wbm = bmesh.new()
-        add_cylinder(wbm, wr, wr, w_width, 20, (0.0, 0.0, 0.0), 6, (0.0, math.pi * 0.5, 0.0))
+        # Annular tire with broad sidewall and smooth shoulder (no solid black disc).
+        add_torus(wbm,wr*.79,wr*.21,(0,0,0),6,(0,math.pi*.5,0),40,12)
+        for side in (-1,1):
+            add_torus(wbm,wr*.65,.018,(side*w_width*.41,0,0),7,(0,math.pi*.5,0),32,6)
+        # dark wheel barrel behind open spokes
+        add_cylinder(wbm,wr*.62,wr*.62,w_width*.45,32,(0,0,0),4,(0,math.pi*.5,0))
         # Brake Disc Rotor visible inside wheel barrel
         add_cylinder(wbm, wr * 0.54, wr * 0.54, 0.04, 16, (-0.04 if wx < 0 else 0.04, 0.0, 0.0), 14, (0.0, math.pi * 0.5, 0.0))
         # Center Alloy Hub + 5 Spokes
@@ -333,10 +470,10 @@ def build_vehicle(spec):
     out_glb = os.path.join(GLB_DIR, f"{vid}.glb")
     bpy.ops.export_scene.gltf(filepath=out_glb, export_format="GLB", use_selection=False, export_apply=True)
 
-    eye_z_godot = -(dash_y_bl + 0.32)
-    # Wait: in Blender Y -> Godot Z: dash_y_bl is negative, driver sits at dash_y_bl + 0.32 -> check sign!
-    # Wait: above, driver seat is at (dash_y_bl + 0.46) in Blender Y, so eye is around (dash_y_bl + 0.38) in Blender Y = same value in Godot Z!
-    eye_z_godot = round(dash_y_bl + 0.34, 3)
+    # Imported catalog is normalized by VehicleGeometry at runtime. After its
+    # 180-degree heading correction the intended longitudinal coordinate is
+    # the original Blender Y; the driver X is adjusted by the same helper.
+    eye_z_godot = round(dash_y_bl + 0.56, 3)
 
     res_tres = f"""[gd_resource type="Resource" script_class="VehicleDefinition" load_steps=4 format=3]
 
@@ -394,11 +531,25 @@ electric_motor = {"true" if spec["ev"] else "false"}
 engine_audio_frequency_scale = {spec["freq"]}
 customizable_material_slots = PackedStringArray("{prefix}.paint")
 """
-    with open(os.path.join(RES_DIR, f"{vid}.tres"), "w", encoding="utf-8") as f:
-        f.write(res_tres)
+    if WRITE_DEFINITIONS or not os.path.exists(os.path.join(RES_DIR, f"{vid}.tres")):
+        with open(os.path.join(RES_DIR, f"{vid}.tres"), "w", encoding="utf-8") as f:
+            f.write(res_tres)
 
 
 if __name__ == "__main__":
-    for spec in CATALOG:
+    parser=argparse.ArgumentParser()
+    parser.add_argument("--project",type=Path,default=PROJECT_DIR)
+    parser.add_argument("--only",nargs="+",required=True,help="Vehicle IDs to regenerate; explicit selection prevents accidental fleet replacement")
+    parser.add_argument("--write-definitions",action="store_true",help="Overwrite existing .tres tuning definitions")
+    args=parser.parse_args(sys.argv[sys.argv.index("--")+1:] if "--" in sys.argv else [])
+    GLB_DIR=str(args.project / "assets" / "vehicles" / "catalog")
+    RES_DIR=str(args.project / "resources" / "vehicles")
+    WRITE_DEFINITIONS=args.write_definitions
+    os.makedirs(GLB_DIR,exist_ok=True)
+    os.makedirs(RES_DIR,exist_ok=True)
+    selected=[spec for spec in CATALOG if spec["id"] in args.only]
+    if len(selected)!=len(set(args.only)):
+        parser.error("Unknown vehicle identifier")
+    for spec in selected:
         build_vehicle(spec)
-    print(f"GENERATED_CATALOG_OK: {len(CATALOG)} vehicles")
+    print(f"GENERATED_CATALOG_OK: {len(selected)} vehicles")
