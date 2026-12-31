@@ -20,8 +20,9 @@ var _waypoint := Vector3.ZERO
 var _waypoint_label := ""
 var _has_waypoint := false
 var _cached_polylines: Array[PackedVector2Array] = []
-var _graph_nodes: PackedVector2Array = PackedVector2Array()
-var _graph_adj: Array[Array] = []
+var _network := preload("res://scripts/world/RoadNetwork.gd").new()
+var _route_distance := 0.0
+var _route_destination := Vector3.ZERO
 var _active_path_world: PackedVector2Array = PackedVector2Array()
 var _recalc_cooldown := 0.0
 var _discovered: Dictionary = {}
@@ -40,6 +41,10 @@ func set_vehicle(player_vehicle: Node3D) -> void:
 
 func set_discovered_map(saved_discovered: Dictionary) -> void:
 	_discovered = saved_discovered.duplicate()
+	for old_name in ["South Roundabout", "North Roundabout"]:
+		if _discovered.has(old_name):
+			_discovered[old_name.replace("Roundabout", "Connector Junction")] = _discovered[old_name]
+			_discovered.erase(old_name)
 	_refresh_discovery_label()
 
 func get_discovered_map() -> Dictionary:
@@ -100,110 +105,29 @@ func _cache_road_geometry() -> void:
 		_cached_polylines.append(poly)
 
 func _build_road_graph() -> void:
-	_graph_nodes = PackedVector2Array()
-	_graph_adj.clear()
-	if _world == null:
+	if _world == null or _world.route == null:
 		return
-	var all_curves: Array[Curve3D] = []
-	if _world.route != null:
-		all_curves.append(_world.route)
-	for aux in _world.auxiliary_routes:
-		all_curves.append(aux)
+	var curves: Array[Curve3D] = [_world.route]
+	curves.append_array(_world.auxiliary_routes)
 	for ex in _world.expansion_routes:
-		all_curves.append(ex["curve"] as Curve3D)
-
-	for c in all_curves:
-		var len := c.get_baked_length()
-		var prev_idx := -1
-		var d := 0.0
-		while d <= len + 1.0:
-			var dist := minf(d, len)
-			var pt3 := c.sample_baked(dist, true)
-			var idx := _get_or_add_graph_node(Vector2(pt3.x, pt3.z))
-			if prev_idx >= 0 and prev_idx != idx:
-				var w := _graph_nodes[prev_idx].distance_to(_graph_nodes[idx])
-				_graph_adj[prev_idx].append([idx, w])
-				_graph_adj[idx].append([prev_idx, w])
-			prev_idx = idx
-			if dist >= len:
-				break
-			d += 85.0
-
-func _get_or_add_graph_node(pt: Vector2) -> int:
-	# Snap close junction vertices within 26m so routes interconnect cleanly
-	for i in range(_graph_nodes.size()):
-		if _graph_nodes[i].distance_squared_to(pt) <= 26.0 * 26.0:
-			return i
-	var new_idx := _graph_nodes.size()
-	_graph_nodes.append(pt)
-	_graph_adj.append([])
-	return new_idx
-
-func _nearest_graph_node(pt: Vector2) -> int:
-	var best_i := -1
-	var best_d2 := 1e18
-	for i in range(_graph_nodes.size()):
-		var d2 := _graph_nodes[i].distance_squared_to(pt)
-		if d2 < best_d2:
-			best_d2 = d2
-			best_i = i
-	return best_i
+		curves.append(ex["curve"] as Curve3D)
+	var junctions: Array[Dictionary] = []
+	if _world.auxiliary_routes.size() >= 2:
+		junctions = [{"a": 0, "b": 1, "station": 1100.0}, {"a": 0, "b": 2, "station": 2920.0}]
+	_network.build(curves, junctions)
 
 func _recompute_route_now() -> void:
 	_active_path_world = PackedVector2Array()
-	if not _has_waypoint or _vehicle == null or _graph_nodes.is_empty():
+	_route_distance = 0.0
+	if not _has_waypoint or not is_instance_valid(_vehicle):
 		return
-	var p2 := Vector2(_vehicle.global_position.x, _vehicle.global_position.z)
-	var t2 := Vector2(_waypoint.x, _waypoint.z)
-	var start_idx := _nearest_graph_node(p2)
-	var goal_idx := _nearest_graph_node(t2)
-	if start_idx < 0 or goal_idx < 0:
+	var path := _network.find_route(_vehicle.global_position, _waypoint, _waypoint_label == "Custom Pin")
+	if path.is_empty():
 		return
-	var n_count := _graph_nodes.size()
-	var dist_arr: PackedFloat32Array = PackedFloat32Array()
-	var prev_arr: PackedInt32Array = PackedInt32Array()
-	var visited: Array[bool] = []
-	dist_arr.resize(n_count)
-	prev_arr.resize(n_count)
-	visited.resize(n_count)
-	for i in range(n_count):
-		dist_arr[i] = 1e15
-		prev_arr[i] = -1
-		visited[i] = false
-	dist_arr[start_idx] = 0.0
-
-	var open: Array[int] = [start_idx]
-	while not open.is_empty():
-		var best_pos := 0
-		var best_d := dist_arr[open[0]]
-		for k in range(1, open.size()):
-			if dist_arr[open[k]] < best_d:
-				best_d = dist_arr[open[k]]
-				best_pos = k
-		var u: int = open[best_pos]
-		open.remove_at(best_pos)
-		if visited[u]:
-			continue
-		visited[u] = true
-		if u == goal_idx:
-			break
-		for edge in _graph_adj[u]:
-			var v: int = int(edge[0])
-			var w: float = float(edge[1])
-			if not visited[v] and dist_arr[u] + w < dist_arr[v]:
-				dist_arr[v] = dist_arr[u] + w
-				prev_arr[v] = u
-				open.append(v)
-
-	var rev: Array[Vector2] = [t2]
-	var cur := goal_idx
-	if prev_arr[cur] != -1 or cur == start_idx:
-		while cur != -1:
-			rev.append(_graph_nodes[cur])
-			cur = prev_arr[cur]
-	rev.append(p2)
-	rev.reverse()
-	_active_path_world = PackedVector2Array(rev)
+	_route_destination = path[-1]
+	_route_distance = _network.distance_m(path)
+	for point in path:
+		_active_path_world.append(Vector2(point.x, point.z))
 
 func _build_ui() -> void:
 	set_anchors_preset(Control.PRESET_FULL_RECT)
@@ -387,15 +311,20 @@ func _update_turn_guidance() -> void:
 	if not _has_waypoint:
 		_route_hint_label.text = "[M] GPS Map | %.1f km | %d/%d POIs" % [total_km, get_discovered_count(), get_total_pois()]
 		return
-	var ppos := Vector2(_vehicle.global_position.x, _vehicle.global_position.z)
-	var tpos := Vector2(_waypoint.x, _waypoint.z)
-	var dist_m := ppos.distance_to(tpos)
-	if dist_m < 24.0:
-		_route_hint_label.text = "Arrived at %s!" % _waypoint_label
+	if _active_path_world.is_empty():
+		_route_hint_label.text = "No connected road route to %s" % _waypoint_label
 		return
-	var steer_target := _active_path_world[1] if _active_path_world.size() >= 2 else tpos
-	if _active_path_world.size() >= 3 and ppos.distance_to(_active_path_world[1]) < 30.0:
-		steer_target = _active_path_world[2]
+	var ppos := Vector2(_vehicle.global_position.x, _vehicle.global_position.z)
+	var dist_m := _route_distance
+	if _vehicle.global_position.distance_to(_route_destination) < 12.0 and dist_m < 18.0:
+		var off_road := _waypoint_label != "Custom Pin" and _waypoint.distance_to(_route_destination) > 12.0
+		_route_hint_label.text = ("Road access near %s" if off_road else "Arrived at %s!") % _waypoint_label
+		return
+	var steer_target := _active_path_world[-1]
+	for point in _active_path_world:
+		if ppos.distance_to(point) > 15.0:
+			steer_target = point
+			break
 	var to_next := (steer_target - ppos).normalized()
 	var fwd := Vector2(-_vehicle.global_transform.basis.z.x, -_vehicle.global_transform.basis.z.z).normalized()
 	var cross_y := fwd.x * to_next.y - fwd.y * to_next.x
@@ -406,7 +335,8 @@ func _update_turn_guidance() -> void:
 		dir_word = "TURN RIGHT"
 	elif cross_y < -0.35:
 		dir_word = "TURN LEFT"
-	var eta_s := int(dist_m / maxf(8.0, (_vehicle as VehicleController).speed_mps()))
+	var driving_speed := (_vehicle as VehicleController).speed_mps() if _vehicle is VehicleController else 0.0
+	var eta_s := int(dist_m / clampf(driving_speed, 8.0, 35.0))
 	_route_hint_label.text = "%s  %.0fm  ETA %d:%02d (%s)" % [dir_word, dist_m, eta_s / 60, eta_s % 60, _waypoint_label]
 
 func _draw_minimap() -> void:
