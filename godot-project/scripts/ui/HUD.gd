@@ -19,6 +19,7 @@ var _rpm_bar: ProgressBar
 var _fuel_bar: ProgressBar
 var _condition_label: Label
 var _indicators_label: Label
+var _damage_label: Label
 var _mode_banner: Label
 var _status: Label
 var _performance_label: Label
@@ -182,6 +183,12 @@ func _build_hud() -> void:
 	_indicators_label.add_theme_color_override("font_color", Color(0.94, 0.84, 0.42))
 	layout.add_child(_indicators_label)
 
+	_damage_label = Label.new()
+	_damage_label.add_theme_font_size_override("font_size", 12)
+	_damage_label.add_theme_color_override("font_color", Color(1.0, 0.55, 0.33))
+	_damage_label.visible = false
+	layout.add_child(_damage_label)
+
 	_mode_banner = Label.new()
 	_mode_banner.add_theme_font_size_override("font_size", 13)
 	_mode_banner.add_theme_color_override("font_color", Color(0.55, 0.94, 0.72))
@@ -304,6 +311,7 @@ func _input(event: InputEvent) -> void:
 		if _status != null: _status.visible = full
 		if _condition_label != null: _condition_label.visible = full
 		if _indicators_label != null: _indicators_label.visible = full
+		if _damage_label != null: _damage_label.visible = full and not _damage_label.text.is_empty()
 		if _rpm_bar != null: _rpm_bar.visible = full
 		if _fuel_bar != null: _fuel_bar.visible = full
 
@@ -377,6 +385,9 @@ func _process(delta: float) -> void:
 	if not vehicle.ignition_on: warns.append("ENG OFF")
 	if fuel_pct < 20: warns.append("LOW " + fuel_word)
 	if hp_pct < 60: warns.append("MECH DMG")
+	var damage_summary := vehicle.get_damage_summary()
+	_damage_label.text = "DAMAGE  " + damage_summary if not damage_summary.is_empty() else ""
+	_damage_label.visible = _hud_mode == 0 and not damage_summary.is_empty()
 	if tire_pct < 40: warns.append("WORN TIRES")
 	if vehicle.engine_temp_c > 98.0: warns.append("HIGH TEMP")
 	if vehicle.cruise_control_active: warns.append("CRUISE %d" % int(vehicle.cruise_target_kmh))

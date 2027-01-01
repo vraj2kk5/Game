@@ -7,6 +7,8 @@ const VehicleAudioControllerScript = preload("res://scripts/vehicles/VehicleAudi
 const WHEEL_CORNERS := ["front.left", "front.right", "rear.left", "rear.right"]
 const DIRECTION_CHANGE_SPEED_MPS := 1.5
 const PLAYER_RENDER_LAYER := 1 << 19
+const IMPACT_THRESHOLD_MPS := 2.2
+const IMPACT_COOLDOWN_SECONDS := 0.22
 
 var model: Node3D
 var route_world: WorldBuilder
@@ -194,6 +196,7 @@ func build(world_builder: WorldBuilder = null, vehicle_definition: VehicleDefini
 	cruise_rpm = 0.0 if definition.electric_motor else definition.engine_idle_rpm
 	_boost = 0.0
 	_stall_timer = 0.0
+	_impact_cooldown = 0.0
 
 	var collision := CollisionShape3D.new()
 	collision.name = "ChassisCollision"
@@ -464,7 +467,7 @@ func set_surface_wetness(wetness: float) -> void:
 		return
 	var grip_scale := lerpf(1.0, definition.wet_grip_multiplier, _surface_wetness) * _grip_multiplier * _get_tire_compound_multiplier(current_surface_type) * (1.0 - maxf(tire_wear - 0.25, 0.0) * 0.38)
 	for wheel in _vehicle_wheels:
-		wheel.wheel_friction_slip = definition.tire_friction_slip * grip_scale
+		wheel.wheel_friction_slip = definition.tire_friction_slip * grip_scale * _damage_grip_scale(wheel.position.x)
 
 func refuel_or_recharge(amount: float = 1.0) -> void:
 	fuel_level = clampf(fuel_level + amount, 0.0, 1.0)
@@ -572,7 +575,7 @@ func _physics_process(delta: float) -> void:
 		sens_mult *= 0.85
 	var maximum_steer := minf(lerpf(definition.maximum_steer_angle, definition.steering_at_speed, speed_ratio) * sens_mult, definition.maximum_steer_angle)
 	_steering = move_toward(_steering, clampf(steer_input, -1.0, 1.0) * maximum_steer, delta * definition.steering_response * sens_mult)
-	steering = _steering
+	steering = clampf(_steering + _damage_steering_bias(speed_ratio), -maximum_steer, maximum_steer)
 
 	var forward_speed := linear_velocity.dot(-global_transform.basis.z)
 	var braking := brake_input
@@ -590,7 +593,7 @@ func _physics_process(delta: float) -> void:
 	_brake_input_live = braking
 	var wet_grip := lerpf(1.0, definition.wet_grip_multiplier, _surface_wetness)
 	_detect_road_surface(wet_grip)
-	var effective_brake_health := 1.0 - maxf(brake_wear - 0.25, 0.0) * 0.40
+	var effective_brake_health := _effective_brake_health()
 	brake = braking * definition.service_brake_force * wet_grip * _brake_multiplier * effective_brake_health
 	for wheel in _vehicle_wheels:
 		var rear_handbrake := handbrake * definition.handbrake_force * wet_grip * _brake_multiplier * effective_brake_health if not wheel.use_as_steering else 0.0
@@ -641,7 +644,7 @@ func _detect_road_surface(wet_grip: float) -> void:
 	var wear_mult := 1.0 - maxf(tire_wear - 0.25, 0.0) * 0.38
 	for wheel in _vehicle_wheels:
 		if is_instance_valid(wheel):
-			wheel.wheel_friction_slip = definition.tire_friction_slip * wet_grip * _grip_multiplier * surf_mult * compound_mult * wear_mult
+			wheel.wheel_friction_slip = definition.tire_friction_slip * wet_grip * _grip_multiplier * surf_mult * compound_mult * wear_mult * _damage_grip_scale(wheel.position.x)
 
 func _apply_driving_assists(braking: float, handbrake: float) -> void:
 	abs_active = false
@@ -695,7 +698,7 @@ func _calculate_engine_force(throttle: float, reversing: bool) -> float:
 	for wheel in _vehicle_wheels:
 		if wheel.use_as_traction:
 			driven_wheel_count += 1
-	var health_scale := 0.72 + 0.28 * vehicle_health
+	var health_scale := _effective_power_health()
 	var boost_scale := lerpf(definition.off_boost_torque_fraction, 1.0, _boost)
 	var crank_torque := definition.peak_torque_nm * _power_multiplier * _ecu_multiplier * _turbo_multiplier * _exhaust_multiplier * health_scale * torque_multiplier * boost_scale
 	var output_force := Powertrain.force_per_driven_wheel(crank_torque, ratio, definition.drivetrain_efficiency, definition.wheel_radius_m, driven_wheel_count)
@@ -814,11 +817,8 @@ func _process(_delta: float) -> void:
 			tire_wear = clampf(tire_wear + dist_km * (0.0045 if current_surface_type != 0 else 0.0018), 0.0, 1.0)
 		if _brake_input_live > 0.15 and speed_mps() > 2.0:
 			brake_wear = clampf(brake_wear + _brake_input_live * speed_mps() * _delta * 0.000018, 0.0, 1.0)
-		var spd := speed_mps()
-		if damage_enabled and _prev_speed_mps - spd > 11.0 and get_contact_count() > 0:
-			vehicle_health = clampf(vehicle_health - (_prev_speed_mps - spd) * 0.0065, 0.20, 1.0)
-		_prev_speed_mps = spd
-	var target_temp := 90.0 + _throttle * 7.0 if ignition_on else 35.0
+	var cooling_damage := damage_front * 18.0
+	var target_temp := 90.0 + _throttle * (7.0 + cooling_damage) if ignition_on else 35.0
 	engine_temp_c = move_toward(engine_temp_c, target_temp, _delta * 2.5)
 	_update_visual_animation(_delta)
 	if _audio_controller != null and _audio_controller.has_method("set_surface_and_skid"):
@@ -882,13 +882,13 @@ func _update_visual_animation(delta: float) -> void:
 			wp.rotation.z = move_toward(wp.rotation.z, sweep, delta * 6.0)
 	_door_anim = move_toward(_door_anim, 1.0 if doors_open else 0.0, delta * 2.8)
 	if _door_left_node != null:
-		_door_left_node.basis = _door_left_base * Basis(Vector3.UP, deg_to_rad(-55.0 * _door_anim))
+		_door_left_node.basis = _door_left_base * Basis(Vector3.UP, deg_to_rad(-55.0 * _door_anim - 4.0 * damage_left * (1.0 - _door_anim)))
 	if _door_right_node != null:
-		_door_right_node.basis = _door_right_base * Basis(Vector3.UP, deg_to_rad(55.0 * _door_anim))
+		_door_right_node.basis = _door_right_base * Basis(Vector3.UP, deg_to_rad(55.0 * _door_anim + 4.0 * damage_right * (1.0 - _door_anim)))
 	if _hood_node != null:
-		_hood_node.basis = _hood_base * Basis(Vector3.RIGHT, deg_to_rad(44.0 * _door_anim))
+		_hood_node.basis = _hood_base * Basis(Vector3.RIGHT, deg_to_rad(44.0 * _door_anim + 7.0 * damage_front * (1.0 - _door_anim)))
 	if _trunk_node != null:
-		_trunk_node.basis = _trunk_base * Basis(Vector3.RIGHT, deg_to_rad(-48.0 * _door_anim))
+		_trunk_node.basis = _trunk_base * Basis(Vector3.RIGHT, deg_to_rad(-48.0 * _door_anim - 5.0 * damage_rear * (1.0 - _door_anim)))
 
 func _update_vehicle_lights(delta: float, brake_input: float) -> void:
 	_indicator_time += delta
@@ -1052,8 +1052,95 @@ func set_license_plate(plate_text: String) -> void:
 	if not cleaned.is_empty():
 		license_plate = cleaned
 
+# Damage is based on actual chassis contacts in the physics tick, not a
+# render-frame speed difference (which also mistakes braking for an impact).
+func _integrate_forces(state: PhysicsDirectBodyState3D) -> void:
+	_impact_cooldown = maxf(_impact_cooldown - state.step, 0.0)
+	if not initialized or not ownership_enabled or not damage_enabled or _impact_cooldown > 0.0 or definition == null:
+		return
+	var impulses := {"front": 0.0, "rear": 0.0, "left": 0.0, "right": 0.0}
+	var local_transform := state.transform.affine_inverse()
+	for i in range(state.get_contact_count()):
+		var normal := local_transform.basis * state.get_contact_local_normal(i)
+		# Road support, bottoming-out and ordinary vertical suspension contacts
+		# must not count as a crash.
+		if absf(normal.normalized().y) > 0.72:
+			continue
+		var impulse := state.get_contact_impulse(i).length()
+		if not is_finite(impulse) or impulse <= 0.0:
+			continue
+		var local_pos := local_transform * state.get_contact_local_position(i)
+		var zone := _impact_zone(local_pos, normal)
+		impulses[zone] = float(impulses[zone]) + impulse
+	var best_zone := ""
+	var best_impulse := 0.0
+	for zone in impulses:
+		if float(impulses[zone]) > best_impulse:
+			best_impulse = float(impulses[zone])
+			best_zone = zone
+	if best_zone != "":
+		_apply_collision_damage(best_zone, best_impulse / maxf(mass, 1.0))
+
+func _impact_zone(local_pos: Vector3, local_normal: Vector3 = Vector3.ZERO) -> String:
+	# Face normals distinguish a frontal corner contact from a side impact.
+	# For glancing/diagonal faces, fall back to the point on the chassis.
+	if absf(local_normal.z) > absf(local_normal.x) * 1.25:
+		return "front" if local_pos.z < 0.0 else "rear"
+	if absf(local_normal.x) > absf(local_normal.z) * 1.25:
+		return "left" if local_pos.x < 0.0 else "right"
+	var lateral := local_pos.x / maxf(definition.dimensions_m.x * 0.5, 0.1)
+	var longitudinal := local_pos.z / maxf(definition.dimensions_m.z * 0.5, 0.1)
+	if absf(longitudinal) >= absf(lateral):
+		return "front" if longitudinal < 0.0 else "rear"
+	return "left" if lateral < 0.0 else "right"
+
+func _apply_collision_damage(zone: String, impact_mps: float) -> bool:
+	if not damage_enabled or not ownership_enabled or _impact_cooldown > 0.0 or not is_finite(impact_mps) or impact_mps <= IMPACT_THRESHOLD_MPS:
+		return false
+	if zone not in ["front", "rear", "left", "right"]:
+		return false
+	# A mass-normalized impulse estimates the impact velocity change.
+	var severity := clampf((impact_mps - IMPACT_THRESHOLD_MPS) / 28.0, 0.0, 0.65)
+	match zone:
+		"front": damage_front = clampf(damage_front + severity, 0.0, 1.0)
+		"rear": damage_rear = clampf(damage_rear + severity, 0.0, 1.0)
+		"left": damage_left = clampf(damage_left + severity, 0.0, 1.0)
+		"right": damage_right = clampf(damage_right + severity, 0.0, 1.0)
+	vehicle_health = clampf(vehicle_health - severity * 0.37, 0.20, 1.0)
+	last_impact_zone = zone
+	last_impact_kmh = impact_mps * 3.6
+	_impact_cooldown = IMPACT_COOLDOWN_SECONDS
+	return true
+
+func _effective_power_health() -> float:
+	return maxf(0.45, (0.72 + 0.28 * vehicle_health) * (1.0 - 0.35 * damage_front))
+
+func _effective_brake_health() -> float:
+	return maxf(0.45, (1.0 - maxf(brake_wear - 0.25, 0.0) * 0.40) * (1.0 - 0.24 * maxf(damage_front, damage_rear)))
+
+func _damage_grip_scale(wheel_x: float) -> float:
+	return 1.0 - 0.20 * (damage_left if wheel_x < 0.0 else damage_right)
+
+func _damage_steering_bias(speed_ratio: float) -> float:
+	# Limited bias instead of removing control. Fade it at low/very high speed.
+	return (damage_left - damage_right) * 0.035 * clampf(speed_mps() / 2.0, 0.0, 1.0) * lerpf(1.0, 0.45, clampf(speed_ratio, 0.0, 1.0))
+
+func get_damage_summary() -> String:
+	var zones: Array[String] = []
+	for pair in [["FRONT", damage_front], ["REAR", damage_rear], ["LEFT", damage_left], ["RIGHT", damage_right]]:
+		if float(pair[1]) >= 0.10:
+			zones.append("%s %d%%" % [pair[0], roundi(float(pair[1]) * 100.0)])
+	return " / ".join(zones)
+
 func repair_vehicle(full_service: bool = true) -> void:
 	vehicle_health = 1.0
+	damage_front = 0.0
+	damage_rear = 0.0
+	damage_left = 0.0
+	damage_right = 0.0
+	last_impact_kmh = 0.0
+	last_impact_zone = ""
+	_impact_cooldown = 0.0
 	if full_service:
 		tire_wear = 0.0
 		brake_wear = 0.0
@@ -1161,6 +1248,10 @@ func get_customization() -> Dictionary:
 		"tire_compound": _tire_compound,
 		"driving_profile": driving_profile,
 		"vehicle_health": vehicle_health,
+		"damage_front": damage_front,
+		"damage_rear": damage_rear,
+		"damage_left": damage_left,
+		"damage_right": damage_right,
 		"tire_wear": tire_wear,
 		"brake_wear": brake_wear,
 		"fuel_level": fuel_level,
@@ -1172,6 +1263,10 @@ func apply_customization(data: Dictionary) -> void:
 		return
 	driving_profile = clampi(int(data.get("driving_profile", DrivingProfile.SIMULATION)), 0, 3)
 	vehicle_health = clampf(float(data.get("vehicle_health", 1.0)), 0.2, 1.0)
+	damage_front = clampf(float(data.get("damage_front", 0.0)), 0.0, 1.0)
+	damage_rear = clampf(float(data.get("damage_rear", 0.0)), 0.0, 1.0)
+	damage_left = clampf(float(data.get("damage_left", 0.0)), 0.0, 1.0)
+	damage_right = clampf(float(data.get("damage_right", 0.0)), 0.0, 1.0)
 	tire_wear = clampf(float(data.get("tire_wear", 0.0)), 0.0, 1.0)
 	brake_wear = clampf(float(data.get("brake_wear", 0.0)), 0.0, 1.0)
 	fuel_level = clampf(float(data.get("fuel_level", fuel_level)), 0.0, 1.0)
@@ -1269,7 +1364,13 @@ var vehicle_health := 1.0
 var tire_wear := 0.0
 var brake_wear := 0.0
 var license_plate := "MH 12 AX 2026"
-var _prev_speed_mps := 0.0
+var damage_front := 0.0
+var damage_rear := 0.0
+var damage_left := 0.0
+var damage_right := 0.0
+var last_impact_kmh := 0.0
+var last_impact_zone := ""
+var _impact_cooldown := 0.0
 var _mirror_viewport: SubViewport = null
 var _mirror_cam: Camera3D = null
 var _mirror_material: StandardMaterial3D = null

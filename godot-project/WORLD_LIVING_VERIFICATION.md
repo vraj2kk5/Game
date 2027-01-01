@@ -18,3 +18,12 @@ Godot 4.8 Linux with actual project assets:
 - Original main-road traffic: 21 checks passed.
 - Full-scene regression with the service-access changes: SCENE_VALIDATION_PASS (exit 0), including 33 vehicles, 52 switches and save recovery. District-specific tests ran after the district-traffic change.
 - No graphical inspection on the GTX 1650 or new Windows export. Facility collision is simplified, and route lengths are generated centerline distances rather than real geographic locations.
+
+## Chassis impact and damage
+- Uses actual mass-normalized chassis contact impulses from the physics tick, not render-frame speed loss. Horizontal contact face normals and local contact points distinguish front, rear, left and right; ordinary road support and impacts below 2.2 m/s are ignored. A 0.22s cooldown suppresses repeated reports of the same crash.
+- Front damage reduces power and cooling efficiency; front/rear damage reduces brake force; side damage reduces the corresponding wheel grip and adds a bounded steering pull. Effects are tunable gameplay approximations, not crash engineering models.
+- Persistent per-car damage zones use existing customization/save data. Older saves load with undamaged zones and retain their previous scalar health. Repair clears localized damage, restoring handling without refueling. The full HUD shows affected zones on a dedicated warning row; the minimal HUD hides it.
+- Supported articulated panels (hood, trunk and doors) get small damage-dependent hinge offsets. This is not a soft-body or deformable-mesh implementation; static models cannot show this panel effect.
+- Damage validation: 31/31 checks passed. Includes real front and side collisions using the imported Breeze Hatch, ordinary ground settling, resting contact, power/brake/grip effects, HUD warning visibility, save round-trip, damage/ownership toggles, repair and old-save compatibility.
+- Final focused regression: 301/301 checks across powertrain math (21), powertrain integration (26), cockpit (33), audio (14), road network (66), services (18), main-road traffic (21), service access (50), district traffic (20) and damage (31).
+- Combined-world/vehicle full-scene regression: SCENE_VALIDATION_PASS (exit 0). Verified all 33 catalog vehicles, seven braking profiles, 52 switches, 129-node connected navigation, economy/persistence, 11 modes, seven cameras, environmental controls and save recovery. The dedicated damage suite independently verifies the revised HUD warning row.
