@@ -1,10 +1,27 @@
 extends Node
 
 const SAMPLE_RATE := 22050.0
+const HARMONIC_WEIGHTS := [1.0, 0.366, 0.203, 0.134, 0.097]
 
 var definition: VehicleDefinition
 var _playback: AudioStreamGeneratorPlayback
 var _engine_phase := 0.0
+var _crank_phase := 0.0
+var _horn_phase := 0.0
+var _horn_high_phase := 0.0
+var _road_high_phase := 0.0
+var _road_low_phase := 0.0
+var _skid_high_phase := 0.0
+var _smoothed_rpm := 850.0
+var _smoothed_throttle := 0.0
+var _smoothed_speed := 0.0
+var _ignition_gain := 1.0
+var _horn_gain := 0.0
+var _indicator_gain := 0.0
+var _road_noise_low := 0.0
+var _turbo_load := 0.0
+var _tick_on := false
+var _tick_age := 0.1
 var _rolling_phase := 0.0
 var _motor_phase := 0.0
 var _turbo_phase := 0.0
@@ -34,6 +51,7 @@ var _player: AudioStreamPlayer3D
 func configure(vehicle_definition: VehicleDefinition) -> void:
 	definition = vehicle_definition
 	_prev_ignition = _ignition_on
+	_smoothed_rpm = maxf(vehicle_definition.engine_idle_rpm, 1.0)
 	var stream := AudioStreamGenerator.new()
 	stream.mix_rate = SAMPLE_RATE
 	stream.buffer_length = 0.16
@@ -78,14 +96,17 @@ func set_vehicle_state(
 	horn_pressed: bool,
 	gear_shifted: bool
 ) -> void:
-	_engine_rpm = engine_rpm
-	_throttle = throttle
-	_speed_mps = speed_mps
+	_engine_rpm = maxf(engine_rpm, 0.0)
+	_throttle = clampf(throttle, 0.0, 1.0)
+	_speed_mps = maxf(speed_mps, 0.0)
 	_gear = gear
 	if ignition_on and not _prev_ignition:
 		_startup_time = 0.42
 	_prev_ignition = ignition_on
 	_ignition_on = ignition_on
+	if indicator_active and not _indicator_active:
+		_indicator_time = 0.0
+		_tick_on = false
 	_indicator_active = indicator_active
 	_reversing = reversing
 	_horn_pressed = horn_pressed
@@ -101,88 +122,117 @@ func _next_white_noise() -> float:
 	_noise_seed = (_noise_seed * 1664525 + 1013904223) & 0x7fffffff
 	return float(_noise_seed) / 1073741824.0 - 1.0
 
-func _process(delta: float) -> void:
+func _process(_delta: float) -> void:
 	if definition == null or _playback == null:
 		return
-	_indicator_time = fmod(_indicator_time + delta, 0.9)
-	_shift_time = maxf(_shift_time - delta, 0.0)
-	_startup_time = maxf(_startup_time - delta, 0.0)
 	var frames_available := _playback.get_frames_available()
 	if frames_available <= 0:
 		return
+	_playback.push_buffer(render_frames(frames_available))
+
+# Audio-clock envelopes and oscillator phases are independent of render FPS.
+# Kept separate from playback so the exact synth can be exercised headlessly.
+func render_frames(frame_count: int) -> PackedVector2Array:
 	var samples := PackedVector2Array()
-	samples.resize(frames_available)
-	var engine_frequency := _engine_rpm / 120.0 * float(maxi(definition.engine_cylinders, 1))
-	if definition.electric_motor:
-		engine_frequency = maxf(_engine_rpm / 60.0, 1.0)
-	for frame in range(frames_available):
-		var engine := _synthesize_engine()
+	if definition == null or frame_count <= 0:
+		return samples
+	samples.resize(frame_count)
+	var dt := 1.0 / SAMPLE_RATE
+	for frame in range(frame_count):
+		_smoothed_rpm = lerpf(_smoothed_rpm, _engine_rpm, 0.0035)
+		_smoothed_throttle = lerpf(_smoothed_throttle, _throttle, 0.0025)
+		_smoothed_speed = lerpf(_smoothed_speed, _speed_mps, 0.0025)
+		_ignition_gain = move_toward(_ignition_gain, 1.0 if _ignition_on else 0.0, dt * 18.0)
+		_horn_gain = move_toward(_horn_gain, 1.0 if _horn_pressed else 0.0, dt * 30.0)
+		_indicator_gain = move_toward(_indicator_gain, 1.0 if _indicator_active else 0.0, dt * 45.0)
+		_shift_time = maxf(_shift_time - dt, 0.0)
+		_startup_time = maxf(_startup_time - dt, 0.0)
+		_indicator_time = fposmod(_indicator_time + dt, 0.9)
+		var active_tick := _indicator_time < 0.04 or (_indicator_time >= 0.45 and _indicator_time < 0.49)
+		if active_tick and not _tick_on and _indicator_active:
+			_tick_age = 0.0
+		_tick_on = active_tick
+		_tick_age += dt
+		var is_turbo := definition.off_boost_torque_fraction < 0.98
+		var target_boost := _smoothed_throttle * clampf((_smoothed_rpm - 1300.0) / 3000.0, 0.0, 1.0) if is_turbo and _ignition_on else 0.0
+		_turbo_load = move_toward(_turbo_load, target_boost, dt / maxf(definition.turbo_spool_seconds, 0.05))
+		var engine_frequency := _smoothed_rpm / 120.0 * float(maxi(definition.engine_cylinders, 1)) * clampf(definition.engine_audio_frequency_scale, 0.6, 1.5)
+		var engine := _synthesize_engine(engine_frequency) * _ignition_gain
 		var rolling := _synthesize_road_noise()
 		var skid := _synthesize_tire_skid()
-		var horn := (sin(_motor_phase * 0.5) + sin(_motor_phase * 0.63) + sin(_motor_phase * 1.25) * 0.2) * 0.055 if _horn_pressed else 0.0
+		var horn := (sin(_horn_phase) * 0.66 + sin(_horn_high_phase) * 0.34) * 0.13 * _horn_gain
 		var click := _synthesize_indicator_click()
-		var shift_envelope := clampf(_shift_time / 0.18, 0.0, 1.0)
-		if shift_envelope > 0.0 and not definition.electric_motor:
-			engine *= 1.0 - shift_envelope * 0.52
-		var sample := clampf(engine + rolling + skid + horn + click, -0.92, 0.92)
+		if _shift_time > 0.0 and not definition.electric_motor:
+			engine *= 1.0 - clampf(_shift_time / 0.18, 0.0, 1.0) * 0.48
+		var sample := engine + rolling + skid
+		# Low-pass external sounds inside the cabin, but leave the relay click audible.
+		_filtered_sample = lerpf(_filtered_sample, sample + horn, 0.19)
 		if _cabin_mode:
-			_filtered_sample = lerpf(_filtered_sample, sample, 0.30)
-			sample = _filtered_sample
+			sample = _filtered_sample * 0.86 + click
+		else:
+			sample += horn + click * 0.25
+		# Soft limiting avoids hard clipping as layers combine.
+		sample = tanh(sample * 1.1) * 0.91
 		samples[frame] = Vector2(sample, sample)
-		_advance_phases(engine_frequency)
-	_playback.push_buffer(samples)
+		_advance_phases(engine_frequency, dt)
+	return samples
 
-func _synthesize_engine() -> float:
-	if not _ignition_on:
-		return 0.0
-	var amplitude := 0.075 + _throttle * 0.165
-	if _startup_time > 0.0 and not definition.electric_motor:
-		return sin(_engine_phase * 0.75) * (_startup_time / 0.42) * 0.14
+func _synthesize_engine(firing_frequency: float) -> float:
 	if definition.electric_motor:
-		var whine := sin(_motor_phase) * 0.52 + sin(_motor_phase * 2.0) * 0.24 + sin(_motor_phase * 4.0) * 0.08
-		return whine * (0.025 + clampf(_speed_mps / 45.0, 0.0, 1.0) * 0.065)
-	var phase_position := _engine_phase / TAU
-	var saw := phase_position * 2.0 - 1.0
-	var harmonics := sin(_engine_phase) * 0.50 + sin(_engine_phase * 2.0) * 0.26
-	harmonics += sin(_engine_phase * 3.0) * 0.14 + sin(_engine_phase * 4.0) * 0.08
-	var exhaust_pulse := saw * 0.14 + sin(_engine_phase * 0.5) * 0.10
-	var rpm_frac := clampf((_engine_rpm - 2600.0) / 4000.0, 0.0, 1.0)
-	var turbo_whine := sin(_turbo_phase) * rpm_frac * _throttle * 0.028
-	return (harmonics + exhaust_pulse) * amplitude * definition.engine_audio_frequency_scale + turbo_whine
+		var load_gain := _smoothed_throttle * 0.040 + clampf(_smoothed_speed / 55.0, 0.0, 1.0) * 0.045
+		return (sin(_motor_phase) * 0.70 + sin(_motor_phase * 2.0) * 0.24) * load_gain
+	var amplitude := 0.075 + _smoothed_throttle * 0.19
+	var harmonic_sum := 0.0
+	# Only include harmonics comfortably below Nyquist, avoiding aliased
+	# saw-wave buzz at high engine RPM.
+	for h in range(1, 6):
+		if firing_frequency * float(h) < SAMPLE_RATE * 0.43:
+			harmonic_sum += sin(_engine_phase * float(h)) * HARMONIC_WEIGHTS[h - 1]
+	var mechanical := sin(_crank_phase) * 0.18
+	var turbo := sin(_turbo_phase) * _turbo_load * 0.032
+	var starter := sin(_crank_phase * 2.0) * clampf(_startup_time / 0.42, 0.0, 1.0) * 0.065
+	return (harmonic_sum * 0.68 + mechanical) * amplitude + turbo + starter
 
 func _synthesize_road_noise() -> float:
-	var speed_ratio := clampf(_speed_mps / 60.0, 0.0, 1.0)
+	var speed_ratio := clampf(_smoothed_speed / 60.0, 0.0, 1.0)
 	var white := _next_white_noise()
-	var tire_noise := (sin(_rolling_phase * 1.7) + sin(_rolling_phase * 2.3) * 0.45) * speed_ratio * 0.020
-	var wind_noise := white * speed_ratio * speed_ratio * 0.024
-	var wet_spray := white * speed_ratio * _wetness * 0.028
+	_road_noise_low = lerpf(_road_noise_low, white, 0.11)
+	var tire_noise := (sin(_rolling_phase) + sin(_road_high_phase) * 0.45) * speed_ratio * 0.016
+	var wind_noise := white * speed_ratio * speed_ratio * 0.026
+	var wet_spray := (white * 0.55 + _road_noise_low * 0.45) * speed_ratio * _wetness * 0.04
 	var surface_rumble := 0.0
-	if _surface_type == 1: # Gravel
-		surface_rumble = white * speed_ratio * 0.055
-	elif _surface_type == 2: # Grass / Off-road
-		surface_rumble = (white * 0.65 + sin(_rolling_phase * 0.5) * 0.35) * speed_ratio * 0.045
+	if _surface_type == 1:
+		surface_rumble = (_road_noise_low * 0.7 + white * 0.3) * speed_ratio * 0.085
+	elif _surface_type == 2:
+		surface_rumble = (_road_noise_low * 0.65 + sin(_road_low_phase) * 0.35) * speed_ratio * 0.065
 	return tire_noise + wind_noise + wet_spray + surface_rumble
 
 func _synthesize_tire_skid() -> float:
-	if _skid_amount <= 0.05 or _speed_mps < 2.0:
+	if _skid_amount <= 0.05 or _smoothed_speed < 2.0:
 		return 0.0
-	var squeal := (sin(_skid_phase) * 0.65 + sin(_skid_phase * 1.38) * 0.35) * (1.0 - _wetness * 0.55)
+	var squeal := (sin(_skid_phase) * 0.65 + sin(_skid_high_phase) * 0.35) * (1.0 - _wetness * 0.55)
 	return squeal * _skid_amount * 0.095
 
 func _synthesize_indicator_click() -> float:
-	if not _indicator_active or _indicator_time >= 0.075:
+	if _tick_age >= 0.065:
 		return 0.0
-	var envelope := 1.0 - _indicator_time / 0.075
-	var click := sin(_indicator_click_phase) * envelope * 0.055
-	_indicator_click_phase = fmod(_indicator_click_phase + TAU * 1550.0 / SAMPLE_RATE, TAU)
-	return click
+	var envelope := exp(-_tick_age * 85.0)
+	return sin(_indicator_click_phase) * envelope * 0.06 * _indicator_gain
 
-func _advance_phases(engine_frequency: float) -> void:
-	_engine_phase = fmod(_engine_phase + TAU * maxf(engine_frequency, 1.0) / SAMPLE_RATE, TAU)
-	var road_frequency := 35.0 + _speed_mps * 5.0
-	_rolling_phase = fmod(_rolling_phase + TAU * road_frequency / SAMPLE_RATE, TAU)
-	var motor_frequency := 185.0 if _horn_pressed else maxf(240.0 + _speed_mps * 22.0, 120.0)
-	_motor_phase = fmod(_motor_phase + TAU * motor_frequency / SAMPLE_RATE, TAU)
-	var turbo_freq := 1400.0 + _engine_rpm * 0.35
-	_turbo_phase = fmod(_turbo_phase + TAU * turbo_freq / SAMPLE_RATE, TAU)
-	_skid_phase = fmod(_skid_phase + TAU * 920.0 / SAMPLE_RATE, TAU)
+func _phase(phase: float, frequency: float, dt: float) -> float:
+	return fposmod(phase + TAU * clampf(frequency, 0.0, SAMPLE_RATE * 0.43) * dt, TAU)
+
+func _advance_phases(engine_frequency: float, dt: float) -> void:
+	_engine_phase = _phase(_engine_phase, engine_frequency, dt)
+	_crank_phase = _phase(_crank_phase, _smoothed_rpm / 60.0, dt)
+	var road_frequency := 35.0 + _smoothed_speed * 5.0
+	_rolling_phase = _phase(_rolling_phase, road_frequency, dt)
+	_road_high_phase = _phase(_road_high_phase, road_frequency * 2.3, dt)
+	_road_low_phase = _phase(_road_low_phase, road_frequency * 0.5, dt)
+	_motor_phase = _phase(_motor_phase, 160.0 + _smoothed_rpm / 60.0 * 5.0, dt)
+	_horn_phase = _phase(_horn_phase, 390.0, dt)
+	_horn_high_phase = _phase(_horn_high_phase, 470.0, dt)
+	_turbo_phase = _phase(_turbo_phase, 1400.0 + _smoothed_rpm * 0.35, dt)
+	_skid_phase = _phase(_skid_phase, 920.0, dt)
+	_skid_high_phase = _phase(_skid_high_phase, 1269.6, dt)
+	_indicator_click_phase = _phase(_indicator_click_phase, 1550.0, dt)

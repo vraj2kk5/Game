@@ -20,3 +20,7 @@ Godot 4.8 Linux, real repository asset import completed without reported errors.
 
 ## Still outstanding
 Traffic is limited to the existing main route, not fully routed on the extended street network. Signal phases govern the main route, not cross-traffic. Highway junction topology, physical service station access and positioning, detailed damage visuals, more audio work, further world population and new missions remain future development. No Windows export or GTX 1650 graphical/performance verification has been performed in this environment. The existing executable is still the older build.
+
+## Audio continuation
+- Original procedural audio now advances envelopes and oscillators on the sample clock rather than the render frame clock. Independent horn and motor phases, smoothed RPM/load/speed, harmonic engine model with high-frequency harmonic cutoff, turbo only on boosted definitions, shift dip, quieter unloaded EVs, wet/gravel/skid layers, indicator relay pulses, and cabin low-pass filtering.
+- `res://tests/run_audio_validation.gd`: 14 checks, zero failures, including deterministic sample-clock phase, EV idle/load, ignition-off silence, isolated horn oscillator, bounded samples, and shift response. Audio synthesis is exercised directly; subjective listening and target-hardware audio latency remain unverified. These sounds are not recordings of real vehicle models.
