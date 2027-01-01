@@ -1,0 +1,27 @@
+# APEX HORIZON release and verification
+
+The current development branch is `codex/prompt-7-powertrain`. Historical files in the repository's `build/` directory use Godot 4.5 and predate the current vehicle physics, roads, traffic and missions. Do not pair them with a pack exported by a different engine version.
+
+## Reproducible release
+
+1. Install Python 3.11+ and the Godot 4.5-stable Windows console/editor plus **matching** official export templates. The original Windows release used 4.5; compatibility must be verified by the release run.
+2. From the repository root, run in PowerShell:
+
+   ```powershell
+   python godot-project/tools/build_release.py --godot "C:\Godot4\Godot_v4.5-stable_win64_console.exe"
+   ```
+
+3. The script imports assets, runs every focused suite and full-scene validation with isolated data folders, exports the executable and resource pack together, launches the exported executable headlessly on Windows, and produces a checksum manifest and logs under `release/apex-windows/`.
+4. Keep the matching `APEX-HORIZON.exe` and `APEX-HORIZON.pck` in the same folder. A standalone pack is only a development diagnostic.
+
+The GitHub Actions workflow `.github/workflows/windows-release.yml` builds the branch on a Windows runner and publishes the portable pair plus a manifest. A successful workflow does not constitute GPU verification. If Actions is disabled, run the local command above.
+
+## Graphics acceptance on the actual laptop
+
+Launch the matching executable on Windows 11 with the GTX 1650. Use the Medium preset first, drive in both cockpit and chase cameras, travel through the city and service area, and inspect rain/night lighting. Test both steering and braking, load a mission, and verify that saving/reloading restores progress. Run:
+
+```powershell
+.\APEX-HORIZON.exe -- --benchmark
+```
+
+Use actual GPU identity and frame-time logs, not a headless run, to compare to the original 30–60 FPS target. A benchmark run must be graphical; the simulator rejects headless benchmarking. Until a matching Windows release and target laptop check pass, the latest source cannot be called release-ready.

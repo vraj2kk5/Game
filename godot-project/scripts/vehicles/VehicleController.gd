@@ -812,7 +812,7 @@ func _process(_delta: float) -> void:
 				burn = draw / maxf(definition.battery_capacity_kwh, 1.0)
 			burn = minf(burn, fuel_level)
 			fuel_level -= burn
-			fuel_consumed_trip_units += burn * 65.0
+			fuel_consumed_trip_units += burn * (definition.battery_capacity_kwh if definition.electric_motor else 65.0)
 		if dist_km > 0.0:
 			tire_wear = clampf(tire_wear + dist_km * (0.0045 if current_surface_type != 0 else 0.0018), 0.0, 1.0)
 		if _brake_input_live > 0.15 and speed_mps() > 2.0:

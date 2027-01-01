@@ -107,6 +107,8 @@ var _owned_ids: Array[String] = ["sports_coupe72", "suv90", "everyday_evsedan24"
 var _input_manager: Node = null
 
 var _credits_label: Label
+var _mission_progress_label: Label
+var _mission_buttons: Dictionary = {}
 var _active_car_badge: Label
 var _resume_btn: Button
 var _save_status_label: Label
@@ -202,6 +204,19 @@ func set_customization_preview(customization: Dictionary) -> void:
 	_refresh_all()
 	if _showroom_stage != null:
 		_showroom_stage.apply_customization_preview(_current_customization)
+
+func set_mission_records(records: Dictionary) -> void:
+	var completions := 0
+	for mode in _mission_buttons:
+		var btn := _mission_buttons[mode] as Button
+		var record: Dictionary = records.get(mode, {})
+		var count := maxi(int(record.get("completed", 0)), 0)
+		completions += count
+		btn.tooltip_text = "Completed %d times | Last: %s" % [count, String(record.get("last_summary", ""))] if count > 0 else "Optional activity; free roam remains available"
+	var custom_record: Dictionary = records.get("Custom Session", {})
+	completions += maxi(int(custom_record.get("completed", 0)), 0)
+	if _mission_progress_label != null:
+		_mission_progress_label.text = "Missions completed: %d" % completions
 
 func set_economy_state(credits: int, sandbox: bool, owned_ids: Array) -> void:
 	_credits = credits
@@ -526,6 +541,10 @@ func _build_home_tab(parent: Control) -> void:
 	gm_lbl.text = "Game Modes & Missions (Unlimited Free Roam Always Open):"
 	gm_lbl.add_theme_font_size_override("font_size", 12)
 	box.add_child(gm_lbl)
+	_mission_progress_label = Label.new()
+	_mission_progress_label.text = "Missions completed: 0"
+	_mission_progress_label.add_theme_font_size_override("font_size", 12)
+	box.add_child(_mission_progress_label)
 	var gm_grid := GridContainer.new()
 	gm_grid.columns = 2
 	gm_grid.add_theme_constant_override("h_separation", 6)
@@ -547,6 +566,7 @@ func _build_home_tab(parent: Control) -> void:
 			game_mode_selected.emit(mode_val)
 		)
 		gm_grid.add_child(gb)
+		_mission_buttons[gm] = gb
 
 	var cust_row := HBoxContainer.new()
 	cust_row.add_theme_constant_override("separation", 6)

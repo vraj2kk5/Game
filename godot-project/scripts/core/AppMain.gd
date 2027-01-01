@@ -110,11 +110,14 @@ func _ready() -> void:
 	game_modes.setup(world, vehicle, hud.nav_map)
 	if saved.has("best_times") and saved["best_times"] is Dictionary:
 		game_modes.best_times = (saved["best_times"] as Dictionary).duplicate(true)
+	if saved.has("mission_records") and saved["mission_records"] is Dictionary:
+		game_modes.mission_records = (saved["mission_records"] as Dictionary).duplicate(true)
 	hud.set_mode_controller(game_modes)
 	game_modes.mission_completed.connect(func(_m: String, cr: int, _s: String, _pb: bool) -> void:
 		_credits += cr
 		if main_menu != null:
 			main_menu.set_economy_state(_credits, _sandbox_mode, _owned_vehicles)
+			main_menu.set_mission_records(game_modes.mission_records)
 		save_progress("Completed " + _m)
 	)
 	_connect_photo_signals()
@@ -125,6 +128,7 @@ func _ready() -> void:
 	main_menu.setup(_vehicle_definitions, _vehicle_index)
 	main_menu.set_input_manager(input_manager)
 	main_menu.set_economy_state(_credits, _sandbox_mode, _owned_vehicles)
+	main_menu.set_mission_records(game_modes.mission_records)
 	main_menu.set_active_vehicle(_vehicle_index, vehicle.get_customization())
 	main_menu.set_profile_display(vehicle.driving_profile)
 	_last_reward_odo = vehicle.odometer_km
@@ -345,6 +349,8 @@ func _connect_menu_signals() -> void:
 			save_progress("Saved weather")
 	)
 	main_menu.new_session_requested.connect(func() -> void:
+		if game_modes != null:
+			game_modes.start_mode("Unlimited Free Roam")
 		if vehicle != null:
 			vehicle.reset_to_route()
 			camera_rig.set_mode("chase")
@@ -440,6 +446,7 @@ func save_progress(feedback: String = "") -> bool:
 		"settings": _saved_settings,
 		"sim_options": _sim_options,
 		"best_times": game_modes.best_times if game_modes != null else {},
+		"mission_records": game_modes.mission_records if game_modes != null else {},
 		"discovered_pois": hud.nav_map.get_discovered_map() if (hud != null and hud.nav_map != null) else {},
 	})
 	if main_menu != null and not feedback.is_empty():
@@ -689,6 +696,8 @@ func _input(event: InputEvent) -> void:
 			return
 
 	if event.is_action_pressed("reset_vehicle") and vehicle != null:
+		if game_modes != null:
+			game_modes.cancel_mission("Vehicle reset to road")
 		vehicle.reset_to_route()
 	if event.is_action_pressed("capture_screenshot", false) and OS.has_feature("debug"):
 		_capture_viewport_screenshot("manual")
@@ -743,6 +752,10 @@ func _apply_debug_capture_arguments() -> void:
 		await _run_full_screenshot_suite()
 		get_tree().quit()
 	elif arguments.has("--benchmark"):
+		if DisplayServer.get_name() == "headless":
+			push_error("The GPU benchmark requires a graphical run, not headless.")
+			get_tree().quit(2)
+			return
 		await _run_gtx1650_benchmark()
 		get_tree().quit()
 

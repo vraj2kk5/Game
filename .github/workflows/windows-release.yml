@@ -1,0 +1,68 @@
+name: APEX HORIZON Windows validation and build
+
+on:
+  push:
+    branches: [codex/prompt-7-powertrain]
+    paths:
+      - 'godot-project/**'
+      - '.github/workflows/windows-release.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: apex-windows-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    env:
+      GODOT_VERSION: '4.5-stable'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install matching Godot editor and export templates
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $name = "Godot_v$env:GODOT_VERSION"
+          $base = "https://github.com/godotengine/godot-builds/releases/download/$env:GODOT_VERSION"
+          $dir = Join-Path $env:RUNNER_TEMP godot
+          New-Item -ItemType Directory -Path $dir -Force | Out-Null
+          Invoke-WebRequest "$base/${name}_win64.exe.zip" -OutFile "$dir/editor.zip"
+          Expand-Archive "$dir/editor.zip" "$dir/editor"
+          $exe = Get-ChildItem "$dir/editor" -Filter '*console.exe' -Recurse | Select-Object -First 1
+          if (-not $exe) { throw "Godot console editor not found" }
+          $exe.FullName | ForEach-Object { "GODOT_EXE=$_" >> $env:GITHUB_ENV }
+          Invoke-WebRequest "$base/${name}_export_templates.tpz" -OutFile "$dir/templates.zip"
+          Expand-Archive "$dir/templates.zip" "$dir/templates"
+          $dest = Join-Path $env:APPDATA "Godot/export_templates/4.5.stable"
+          New-Item -ItemType Directory -Path $dest -Force | Out-Null
+          Copy-Item "$dir/templates/templates/*" $dest -Recurse -Force
+          if (-not (Test-Path "$dest/windows_release_x86_64.exe")) { throw "Matching Windows template not found" }
+      - name: Validate and export Windows release
+        shell: pwsh
+        run: |
+          python godot-project/tools/build_release.py --godot "$env:GODOT_EXE" --output release/apex-windows
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Upload portable Windows build and verification manifest
+        uses: actions/upload-artifact@v4
+        with:
+          name: APEX-HORIZON-Windows-x64-${{ github.sha }}
+          path: |
+            release/apex-windows/APEX-HORIZON.exe
+            release/apex-windows/APEX-HORIZON.pck
+            release/apex-windows/build-manifest.json
+          if-no-files-found: error
+      - name: Upload verification logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: APEX-HORIZON-verification-logs-${{ github.sha }}
+          path: release/apex-windows/logs/
+          if-no-files-found: warn

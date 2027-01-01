@@ -39,7 +39,11 @@ var _last_health := 1.0
 var _last_result_banner := ""
 var _result_banner_timer := 0.0
 var _checkpoints: Array[Dictionary] = []
+var _eco_budget := 1.35
+var _speed_limit_cache := 80
+var _speed_limit_position := Vector3(INF, INF, INF)
 var best_times: Dictionary = {}
+var mission_records: Dictionary = {}
 var custom_config: Dictionary = {
 	"district": "Highway",
 	"time_of_day": 1,
@@ -71,7 +75,10 @@ func setup(world_builder: WorldBuilder, player_vehicle: VehicleController, navig
 		add_child(_beacon)
 
 func set_vehicle(player_vehicle: VehicleController) -> void:
+	if mission_active and vehicle != player_vehicle:
+		cancel_mission("Vehicle changed")
 	vehicle = player_vehicle
+	_speed_limit_position = Vector3(INF, INF, INF)
 	if vehicle != null:
 		_start_odo_km = vehicle.odometer_km
 		_start_fuel_units = vehicle.fuel_consumed_trip_units
@@ -80,18 +87,42 @@ func set_vehicle(player_vehicle: VehicleController) -> void:
 func get_current_speed_limit_kmh() -> int:
 	if world == null or world.route == null or vehicle == null or not is_instance_valid(vehicle):
 		return 80
-	var d := world.route.get_closest_offset(vehicle.global_position)
+	var position := vehicle.global_position
+	if _speed_limit_position.distance_squared_to(position) < 36.0:
+		return _speed_limit_cache
+	_speed_limit_position = position
+	var d := world.route.get_closest_offset(position)
+	var closest := world.route.sample_baked(d).distance_squared_to(position)
+	var limit := 80
 	if d >= 1320.0 and d <= 2680.0:
-		return 100
-	if (d >= 660.0 and d < 1320.0) or (d > 2680.0 and d <= 3360.0):
-		return 50
-	return 80
+		limit = 100
+	elif (d >= 660.0 and d < 1320.0) or (d > 2680.0 and d <= 3360.0):
+		limit = 50
+	for curve in world.auxiliary_routes:
+		var separation := curve.get_closest_point(position).distance_squared_to(position)
+		if separation < closest:
+			closest = separation
+			limit = 50
+	for road in world.expansion_routes:
+		var curve := road["curve"] as Curve3D
+		var separation := curve.get_closest_point(position).distance_squared_to(position)
+		if separation >= closest:
+			continue
+		closest = separation
+		var name := String(road["name"])
+		limit = 20 if road.has("service") or road.get("parking", false) else (40 if "Mountain" in name or "Highland" in name else (70 if "Bypass" in name else 50))
+	_speed_limit_cache = limit if closest < 225.0 else 30
+	return _speed_limit_cache
 
 func start_mode(mode_name: String, cfg: Dictionary = {}) -> void:
 	var canonical := "Time Trial" if mode_name == "Time Trials" else mode_name
 	if canonical == "Free Roam":
 		canonical = "Unlimited Free Roam"
+	if canonical not in MODES:
+		canonical = "Unlimited Free Roam"
 	active_mode = canonical
+	mission_active = false
+	_speed_limit_position = Vector3(INF, INF, INF)
 	mission_stage = 0
 	elapsed_s = 0.0
 	distance_m = 0.0
@@ -121,54 +152,57 @@ func start_mode(mode_name: String, cfg: Dictionary = {}) -> void:
 				nav_map.clear_waypoint()
 		"Highway Driving":
 			mission_active = true
-			target_distance_m = 2400.0
+			target_distance_m = 1260.0
 			_place_at_station(1380.0)
-			if nav_map != null:
-				nav_map.set_waypoint(world.route.sample_baked(2640.0, true), "Expressway Exit")
+			_set_route_gates([1780.0, 2220.0, 2640.0], "Expressway Exit")
 		"City Driving":
 			mission_active = true
-			target_distance_m = 1400.0
+			target_distance_m = 600.0
 			_place_at_station(2720.0)
-			_set_beacon_target(_poi_pos("city", 3120.0), "Northern City Terminal")
+			_set_route_gates([2900.0, 3100.0, 3320.0], "Northern City Exit")
 		"Time Trial":
 			mission_active = true
 			target_distance_m = 1650.0
 			_place_at_station(1400.0)
-			_set_beacon_target(world.route.sample_baked(3050.0, true), "Time Trial Finish")
+			_set_route_gates([1810.0, 2220.0, 2640.0, 3050.0], "Time Trial Finish")
 		"Parking Challenge":
 			mission_active = true
 			_place_at_station(1220.0)
-			_set_beacon_target(_poi_pos("garage", 1310.0) + Vector3(8.0, 0.0, 0.0), "Designated Service Bay")
+			_set_beacon_target(_poi_pos("garage", 1310.0), "Designated Service Bay")
 		"Precision Driving":
 			mission_active = true
 			target_distance_m = 1200.0
 			_place_at_station(320.0)
-			_set_beacon_target(world.route.sample_baked(1520.0, true), "Precision Finish Gate")
+			_set_route_gates([720.0, 1120.0, 1520.0], "Precision Finish Gate")
 		"Fuel Economy Challenge":
 			mission_active = true
 			target_distance_m = 1800.0
 			_place_at_station(1350.0)
-			_set_beacon_target(world.route.sample_baked(3150.0, true), "Eco Run Finish")
+			_set_route_gates([1800.0, 2250.0, 2700.0, 3150.0], "Eco Run Finish")
+			# Energy-meter units are actual kWh for EVs, modeled litres for ICE.
+			_eco_budget = maxf(0.55, 0.25 + vehicle.definition.mass_kg / 4500.0) if vehicle.definition.electric_motor else maxf(0.85, 0.50 + vehicle.definition.mass_kg / 3500.0)
+			if not vehicle.ownership_enabled:
+				_fail_mission("Enable fuel and battery simulation for the economy challenge")
 		"Delivery Mission":
 			mission_active = true
 			_place_at_station(980.0)
-			var pickup := _poi_pos("parking", 1100.0)
+			var pickup := _named_poi("Industrial Cargo Yard", "parking", 1100.0)
 			var dropoff := _poi_pos("garage", 1310.0)
 			_checkpoints = [
-				{"pos": pickup, "label": "Pickup: Cargo Depot"},
-				{"pos": dropoff, "label": "Deliver: Service Hub"},
+				{"pos": pickup, "label": "Load cargo: Industrial Yard", "stop": true},
+				{"pos": dropoff, "label": "Unload cargo: Service Hub", "stop": true},
 			]
-			_set_beacon_target(pickup, "Pickup: Cargo Depot")
+			_activate_checkpoint()
 		"Taxi Mission":
 			mission_active = true
 			_place_at_station(760.0)
 			var rider := _poi_pos("village", 840.0)
 			var dest := _poi_pos("city", 3080.0)
 			_checkpoints = [
-				{"pos": rider, "label": "Pickup Passenger"},
-				{"pos": dest, "label": "Drop-off: City Terminal"},
+				{"pos": rider, "label": "Pickup Passenger", "stop": true},
+				{"pos": dest, "label": "Drop-off: City Terminal", "stop": true},
 			]
-			_set_beacon_target(rider, "Pickup Passenger")
+			_activate_checkpoint()
 		"Long-Distance Road Trip":
 			mission_active = true
 			target_distance_m = 6000.0
@@ -176,9 +210,11 @@ func start_mode(mode_name: String, cfg: Dictionary = {}) -> void:
 			_checkpoints = [
 				{"pos": world.route.sample_baked(1580.0, true), "label": "Leg 1: Expressway Viaduct"},
 				{"pos": world.route.sample_baked(3080.0, true), "label": "Leg 2: City Terminal"},
-				{"pos": _poi_pos("fuel", 2104.0), "label": "Leg 3: Highway Fuel Stop"},
+				{"pos": _poi_pos("fuel", 2104.0), "label": "Leg 3: Highway Fuel Stop", "stop": true},
+				{"pos": _named_poi("Industrial Cargo Yard", "parking", 950.0), "label": "Leg 4: Industrial District"},
+				{"pos": world.route.sample_baked(420.0, true), "label": "Leg 5: Southern Gateway"},
 			]
-			_set_beacon_target(_checkpoints[0]["pos"] as Vector3, String(_checkpoints[0]["label"]))
+			_activate_checkpoint()
 		"Custom Session":
 			mission_active = float(custom_config.get("target_km", 2.0)) > 0.0
 			target_distance_m = float(custom_config.get("target_km", 2.0)) * 1000.0
@@ -208,14 +244,17 @@ func _process(delta: float) -> void:
 	if vehicle.vehicle_health < _last_health:
 		var drop := _last_health - vehicle.vehicle_health
 		_comfort_pct = maxf(_comfort_pct - drop * 160.0, 0.0)
-		_last_health = vehicle.vehicle_health
+	_last_health = vehicle.vehicle_health
 
 	match active_mode:
-		"Highway Driving", "City Driving", "Custom Session":
+		"Custom Session":
 			if distance_m >= target_distance_m:
-				_complete_mission(1100, "%.2f km completed cleanly!" % (distance_m / 1000.0))
+				_complete_mission(1100, "%.2f km completed!" % (distance_m / 1000.0))
+		"Highway Driving", "City Driving":
+			if _advance_checkpoint(delta):
+				_complete_mission(1100, "%s route completed!" % active_mode)
 		"Time Trial":
-			if vehicle.global_position.distance_to(_target_pos) < 18.0:
+			if _advance_checkpoint(delta):
 				var prev_best := float(best_times.get("Time Trial", 0.0))
 				var is_pb := prev_best <= 0.0 or elapsed_s < prev_best
 				if is_pb:
@@ -232,24 +271,69 @@ func _process(delta: float) -> void:
 		"Precision Driving":
 			if _offroad_accum > 3.5:
 				_fail_mission("Too much off-road deviation")
-			elif vehicle.global_position.distance_to(_target_pos) < 20.0 or distance_m >= target_distance_m:
+			elif _advance_checkpoint(delta):
 				_complete_mission(1450, "Precision corridor cleared (%.1fs off-road)" % _offroad_accum)
 		"Fuel Economy Challenge":
 			var used := maxf(vehicle.fuel_consumed_trip_units - _start_fuel_units, 0.0)
-			if vehicle.global_position.distance_to(_target_pos) < 20.0 or distance_m >= target_distance_m:
-				if used <= 1.35:
-					_complete_mission(1500, "Eco target beat (%.2f L/kWh used)!" % used)
-				else:
-					_fail_mission("Exceeded eco fuel budget (%.2f > 1.35)" % used)
+			if not vehicle.ownership_enabled:
+				_fail_mission("Energy simulation disabled")
+			elif used > _eco_budget:
+				_fail_mission("Exceeded economy budget (%.2f > %.2f)" % [used, _eco_budget])
+			elif _advance_checkpoint(delta):
+				_complete_mission(1500, "Eco target beat (%.2f %s used)!" % [used, _energy_unit()])
 		"Delivery Mission", "Taxi Mission", "Long-Distance Road Trip":
-			if vehicle.global_position.distance_to(_target_pos) < 22.0:
-				mission_stage += 1
-				if mission_stage < _checkpoints.size():
-					var next_cp := _checkpoints[mission_stage]
-					_set_beacon_target(next_cp["pos"] as Vector3, String(next_cp["label"]))
-				else:
-					var reward := 1800 if active_mode == "Delivery Mission" else (1500 if active_mode == "Taxi Mission" else 3200)
-					_complete_mission(reward, "%s complete! Integrity %d%%" % [active_mode, int(_comfort_pct)])
+			if _advance_checkpoint(delta):
+				var reward := 1800 if active_mode == "Delivery Mission" else (1500 if active_mode == "Taxi Mission" else 3200)
+				if active_mode != "Long-Distance Road Trip":
+					reward = roundi(reward * lerpf(0.5, 1.0, _comfort_pct / 100.0))
+				_complete_mission(reward, "%s complete! Integrity %d%%" % [active_mode, int(_comfort_pct)])
+
+func _set_route_gates(stations: Array, finish_label: String) -> void:
+	_checkpoints.clear()
+	for i in range(stations.size()):
+		var label := finish_label if i == stations.size() - 1 else "Checkpoint %d" % (i + 1)
+		_checkpoints.append({"pos": world.route.sample_baked(float(stations[i]), true), "label": label})
+	_activate_checkpoint()
+
+func _activate_checkpoint() -> void:
+	_hold_timer = 0.0
+	if mission_stage < _checkpoints.size():
+		var cp := _checkpoints[mission_stage]
+		_set_beacon_target(cp["pos"] as Vector3, String(cp["label"]))
+
+func _advance_checkpoint(delta: float) -> bool:
+	if _checkpoints.is_empty() or mission_stage >= _checkpoints.size():
+		return false
+	var cp := _checkpoints[mission_stage]
+	var must_stop := bool(cp.get("stop", false))
+	if vehicle.global_position.distance_to(_target_pos) > (8.0 if must_stop else 18.0):
+		_hold_timer = 0.0
+		return false
+	if must_stop:
+		if vehicle.speed_kmh() >= 3.5:
+			_hold_timer = 0.0
+			return false
+		_hold_timer += delta
+		if _hold_timer < 2.0:
+			return false
+	mission_stage += 1
+	if mission_stage >= _checkpoints.size():
+		return true
+	_activate_checkpoint()
+	return false
+
+func _checkpoint_status() -> String:
+	var status := "%d/%d · %s" % [mini(mission_stage + 1, _checkpoints.size()), _checkpoints.size(), _target_label]
+	if mission_stage < _checkpoints.size() and bool(_checkpoints[mission_stage].get("stop", false)):
+		status += " | Stop %.1f/2s" % _hold_timer
+	return status
+
+func _energy_unit() -> String:
+	return "kWh" if vehicle != null and vehicle.definition.electric_motor else "L"
+
+func cancel_mission(reason: String) -> void:
+	if mission_active:
+		_fail_mission(reason)
 
 func get_status_text() -> String:
 	if not _last_result_banner.is_empty():
@@ -258,26 +342,36 @@ func get_status_text() -> String:
 		return "MODE: UNLIMITED FREE ROAM"
 	var extra := ""
 	match active_mode:
-		"Highway Driving", "City Driving", "Custom Session":
+		"Custom Session":
 			extra = "%.2f / %.2f km" % [distance_m / 1000.0, target_distance_m / 1000.0]
+		"Highway Driving", "City Driving":
+			extra = "%s | %.2f km" % [_checkpoint_status(), distance_m / 1000.0]
 		"Time Trial":
 			var pb := float(best_times.get("Time Trial", 0.0))
-			extra = "Split: %.1fs%s" % [elapsed_s, (" (Best %.1fs)" % pb) if pb > 0.0 else ""]
+			extra = "%s | %.1fs%s" % [_checkpoint_status(), elapsed_s, (" (Best %.1fs)" % pb) if pb > 0.0 else ""]
 		"Parking Challenge":
 			var rem := vehicle.global_position.distance_to(_target_pos) if vehicle != null else 0.0
 			extra = "Bay: %.0fm  Hold: %.1f/1.2s" % [rem, _hold_timer]
 		"Precision Driving":
-			extra = "Precision Dist %.0f/%.0fm | Off-road %.1f/3.5s" % [distance_m, target_distance_m, _offroad_accum]
+			extra = "%s | Off-road %.1f/3.5s" % [_checkpoint_status(), _offroad_accum]
 		"Fuel Economy Challenge":
 			var used := maxf(vehicle.fuel_consumed_trip_units - _start_fuel_units, 0.0) if vehicle != null else 0.0
-			extra = "Eco Used: %.2f / 1.35 | %.0fm left" % [used, maxf(0.0, target_distance_m - distance_m)]
+			extra = "%s | %.2f / %.2f %s" % [_checkpoint_status(), used, _eco_budget, _energy_unit()]
 		"Delivery Mission", "Taxi Mission", "Long-Distance Road Trip":
 			var rem_cp := vehicle.global_position.distance_to(_target_pos) if vehicle != null else 0.0
-			extra = "%s (%.0fm) | Condition %d%%" % [_target_label, rem_cp, int(_comfort_pct)]
+			extra = "%s (%.0fm) | Condition %d%%" % [_checkpoint_status(), rem_cp, int(_comfort_pct)]
 	return "MODE: %s  |  %s" % [active_mode.to_upper(), extra]
 
 func _complete_mission(reward_cr: int, summary: String, is_pb: bool = false) -> void:
+	if not mission_active:
+		return
 	var mode_done := active_mode
+	var record: Dictionary = mission_records.get(mode_done, {})
+	record["completed"] = int(record.get("completed", 0)) + 1
+	record["credits"] = int(record.get("credits", 0)) + reward_cr
+	record["last_seconds"] = elapsed_s
+	record["last_summary"] = summary
+	mission_records[mode_done] = record
 	mission_active = false
 	if _beacon != null:
 		_beacon.visible = false
@@ -306,6 +400,13 @@ func _set_beacon_target(pos: Vector3, label: String) -> void:
 		_beacon.visible = true
 	if nav_map != null:
 		nav_map.set_waypoint(pos, label)
+
+func _named_poi(label: String, poi_type: String, fallback_station: float) -> Vector3:
+	if world != null:
+		for p in world.get_pois():
+			if String(p["name"]) == label:
+				return p["position"] as Vector3
+	return _poi_pos(poi_type, fallback_station)
 
 func _poi_pos(poi_type: String, fallback_station: float) -> Vector3:
 	if world != null:
