@@ -1057,7 +1057,6 @@ func repair_vehicle(full_service: bool = true) -> void:
 	if full_service:
 		tire_wear = 0.0
 		brake_wear = 0.0
-		fuel_level = 1.0
 	if definition != null:
 		set_surface_wetness(_surface_wetness)
 

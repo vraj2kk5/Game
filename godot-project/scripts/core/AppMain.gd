@@ -21,6 +21,7 @@ var _owned_vehicles: Array[String] = ["sports_coupe72", "suv90", "everyday_evsed
 var _last_reward_odo := 0.0
 var _autosave_accum := 0.0
 var _scene_load_ms := 0.0
+var _station_feedback_until_msec := 0
 
 func _ready() -> void:
 	var t0 := Time.get_ticks_usec()
@@ -248,33 +249,11 @@ func _connect_menu_signals() -> void:
 		main_menu.set_economy_state(_credits, _sandbox_mode, _owned_vehicles)
 		save_progress("Sold vehicle (+CR %d)" % value)
 	)
-	main_menu.repair_requested.connect(func(cost: int) -> void:
-		if vehicle == null:
-			return
-		if not _sandbox_mode and _credits < cost:
-			main_menu.set_save_feedback("Need CR %d for full repair" % cost)
-			return
-		if not _sandbox_mode:
-			_credits -= cost
-		vehicle.repair_vehicle(true)
-		_store_current_customization()
-		main_menu.set_economy_state(_credits, _sandbox_mode, _owned_vehicles)
-		main_menu.set_customization_preview(vehicle.get_customization())
-		save_progress("Vehicle repaired & serviced")
+	main_menu.repair_requested.connect(func(_cost: int) -> void:
+		_perform_service("garage")
 	)
-	main_menu.refuel_requested.connect(func(cost: int) -> void:
-		if vehicle == null:
-			return
-		if not _sandbox_mode and _credits < cost:
-			main_menu.set_save_feedback("Need CR %d to refuel" % cost)
-			return
-		if not _sandbox_mode:
-			_credits -= cost
-		vehicle.refuel_or_recharge(1.0)
-		_store_current_customization()
-		main_menu.set_economy_state(_credits, _sandbox_mode, _owned_vehicles)
-		main_menu.set_customization_preview(vehicle.get_customization())
-		save_progress("Refueled / recharged to 100%")
+	main_menu.refuel_requested.connect(func(_cost: int) -> void:
+		_perform_service(_energy_service_type())
 	)
 	main_menu.sandbox_toggled.connect(func(enabled: bool) -> void:
 		_sandbox_mode = enabled
@@ -577,22 +556,104 @@ func _apply_sim_options(opts: Dictionary) -> void:
 	if input_manager != null and input_manager.has_method("set_steering_deadzone") and opts.has("steer_deadzone"):
 		input_manager.set_steering_deadzone(float(opts["steer_deadzone"]))
 
+const SERVICE_RADIUS := 26.0
+const SERVICE_STOP_KMH := 2.0
+const REPAIR_PRICE := 1200
+const ENERGY_PRICE := 350
+
+func _energy_service_type() -> String:
+	return "ev" if vehicle != null and vehicle.definition != null and vehicle.definition.electric_motor else "fuel"
+
+func _nearest_service() -> Dictionary:
+	if vehicle == null or world == null:
+		return {}
+	var nearest: Dictionary = {}
+	var min_dist := SERVICE_RADIUS
+	for poi in world.get_pois():
+		var kind := String(poi.get("type", ""))
+		if kind not in ["garage", "fuel", "ev"]:
+			continue
+		var distance := vehicle.global_position.distance_to(poi["position"] as Vector3)
+		if distance < min_dist:
+			nearest = poi
+			min_dist = distance
+	return nearest
+
+func _service_cost(kind: String) -> int:
+	if _sandbox_mode:
+		return 0
+	return REPAIR_PRICE if kind == "garage" else ceili(ENERGY_PRICE * clampf(1.0 - vehicle.fuel_level, 0.0, 1.0))
+
+func _service_feedback(message: String) -> void:
+	_station_feedback_until_msec = Time.get_ticks_msec() + 2600
+	if main_menu != null:
+		main_menu.set_save_feedback(message)
+	if hud != null:
+		hud.set_station_prompt(message)
+
+# Both menu and roadside actions use one transaction. Quick service in the
+# garage menu remains available as before; the physical F action requires
+# a nearby compatible station and a stopped car.
+func _perform_service(kind: String, at_station: bool = false) -> bool:
+	if vehicle == null or vehicle.definition == null:
+		return false
+	if kind != "garage" and kind != _energy_service_type():
+		_service_feedback("Use a charging station" if _energy_service_type() == "ev" else "Use a fuel station")
+		return false
+	if at_station:
+		if vehicle.speed_kmh() > SERVICE_STOP_KMH:
+			_service_feedback("Stop the vehicle before servicing")
+			return false
+		var poi := _nearest_service()
+		if poi.is_empty() or String(poi["type"]) != kind:
+			_service_feedback("No compatible service station nearby")
+			return false
+	if kind == "garage":
+		if vehicle.vehicle_health >= 0.999 and vehicle.tire_wear <= 0.001 and vehicle.brake_wear <= 0.001:
+			_service_feedback("Vehicle is already serviced")
+			return false
+	elif vehicle.fuel_level >= 0.999:
+		_service_feedback("Battery already full" if kind == "ev" else "Tank already full")
+		return false
+	var cost := _service_cost(kind)
+	if _credits < cost and not _sandbox_mode:
+		_service_feedback("Need CR %d" % cost)
+		return false
+	_credits -= cost
+	if kind == "garage":
+		vehicle.repair_vehicle(true)
+		vehicle.engine_temp_c = 86.0
+	else:
+		vehicle.refuel_or_recharge(1.0)
+	_store_current_customization()
+	if main_menu != null:
+		main_menu.set_economy_state(_credits, _sandbox_mode, _owned_vehicles)
+		main_menu.set_customization_preview(vehicle.get_customization())
+	var message := ("Vehicle serviced" if kind == "garage" else ("Battery charged" if kind == "ev" else "Tank refilled")) + (" (free)" if _sandbox_mode else " (CR %d)" % cost)
+	var saved := save_progress(message)
+	_service_feedback(message if saved else message + " — save failed")
+	return true
+
 func _update_station_proximity() -> void:
-	if hud == null or world == null or vehicle == null:
+	if hud == null or world == null or vehicle == null or Time.get_ticks_msec() < _station_feedback_until_msec:
 		return
 	var prompt := ""
-	for poi in world.get_pois():
-		var t := String(poi["type"])
-		var d := vehicle.global_position.distance_to(poi["position"] as Vector3)
-		if t == "garage" and d < 28.0:
-			prompt = "[F] Enter Garage & Repair (%s)" % String(poi["name"])
-			break
-		elif t in ["fuel", "ev"] and d < 26.0:
-			prompt = "[F] Refuel / Charge (%s)" % String(poi["name"])
-			break
-		elif t == "parking" and d < 24.0:
-			prompt = "Parked in %s" % String(poi["name"])
-			break
+	var service := _nearest_service()
+	if not service.is_empty():
+		var kind := String(service["type"])
+		if kind != "garage" and kind != _energy_service_type():
+			prompt = "EV charging only" if kind == "ev" else "Fuel vehicles only"
+		elif vehicle.speed_kmh() > SERVICE_STOP_KMH:
+			prompt = "Stop to use " + String(service["name"])
+		else:
+			var cost := _service_cost(kind)
+			var action := "Repair & service" if kind == "garage" else ("Charge battery" if kind == "ev" else "Refuel")
+			prompt = "[F] %s • %s" % [action, "Free" if _sandbox_mode else "CR %d" % cost]
+	else:
+		for poi in world.get_pois():
+			if String(poi["type"]) == "parking" and vehicle.global_position.distance_to(poi["position"] as Vector3) < 24.0:
+				prompt = "Parked in %s" % String(poi["name"])
+				break
 	hud.set_station_prompt(prompt)
 
 func _notification(what: int) -> void:
@@ -612,6 +673,8 @@ func _input(event: InputEvent) -> void:
 		if hud != null and hud.nav_map != null and hud.nav_map.is_full_map_open():
 			hud.nav_map.toggle_full_map()
 		else:
+			if not main_menu.visible and is_instance_valid(vehicle):
+				main_menu.set_customization_preview(vehicle.get_customization())
 			main_menu.toggle_menu()
 		return
 	if get_tree() != null and get_tree().paused:
@@ -620,19 +683,11 @@ func _input(event: InputEvent) -> void:
 		hud.nav_map.toggle_full_map()
 		return
 	if event is InputEventKey and event.pressed and not event.echo and event.keycode == KEY_F and vehicle != null:
-		for poi in world.get_pois():
-			var pt := String(poi["type"])
-			if pt == "garage" and vehicle.global_position.distance_to(poi["position"] as Vector3) < 28.0:
-				vehicle.repair_vehicle(true)
-				vehicle.engine_temp_c = 86.0
-				_store_current_customization()
-				main_menu.set_customization_preview(vehicle.get_customization())
-				main_menu.set_menu_open(true, "garage")
-				return
-			elif pt in ["fuel", "ev"] and vehicle.global_position.distance_to(poi["position"] as Vector3) < 28.0:
-				vehicle.refuel_or_recharge(1.0)
-				hud.set_station_prompt("Tank / Battery Full!")
-				return
+		var service := _nearest_service()
+		if not service.is_empty():
+			_perform_service(String(service["type"]), true)
+			return
+
 	if event.is_action_pressed("reset_vehicle") and vehicle != null:
 		vehicle.reset_to_route()
 	if event.is_action_pressed("capture_screenshot", false) and OS.has_feature("debug"):

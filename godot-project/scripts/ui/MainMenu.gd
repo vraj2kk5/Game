@@ -767,7 +767,7 @@ func _build_garage_tab(parent: Control) -> void:
 	srv_row.add_theme_constant_override("separation", 6)
 	box.add_child(srv_row)
 	_repair_btn = Button.new()
-	_repair_btn.text = "Repair Damage & Service"
+	_repair_btn.text = "Repair & Service"
 	_repair_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_repair_btn.pressed.connect(func() -> void: repair_requested.emit(1200))
 	srv_row.add_child(_repair_btn)
@@ -1359,6 +1359,14 @@ func _refresh_garage_details() -> void:
 	if _tire_bar != null: _tire_bar.value = tw
 	if _brake_bar != null: _brake_bar.value = bw
 	if _fuel_bar != null: _fuel_bar.value = fl
+	if _repair_btn != null:
+		_repair_btn.text = "Repair & Service • Free" if _sandbox_mode else "Repair & Service • CR 1,200"
+		_repair_btn.disabled = hp >= 99.9 and tw >= 99.9 and bw >= 99.9
+	if _refuel_btn != null:
+		var action := "Recharge" if d.electric_motor else "Refuel"
+		var energy_cost := ceili(350.0 * clampf(1.0 - fl / 100.0, 0.0, 1.0))
+		_refuel_btn.text = action + (" • Free" if _sandbox_mode else " • CR %d" % energy_cost)
+		_refuel_btn.disabled = fl >= 99.9
 	if _sell_btn != null:
 		var resale := int(_classify_vehicle(d)["price_cr"] * 0.65)
 		_sell_btn.disabled = _sandbox_mode or _owned_ids.size() <= 1
