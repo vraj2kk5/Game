@@ -767,8 +767,16 @@ func _apply_debug_capture_arguments() -> void:
 			return
 		get_tree().quit()
 	elif arguments.has("--capture-suite"):
-		await _run_full_screenshot_suite()
-		get_tree().quit()
+		if DisplayServer.get_name() == "headless":
+			push_error("The screenshot suite requires a graphical run, not headless.")
+			get_tree().quit(2)
+			return
+		var output := ""
+		for argument in arguments:
+			if argument.begins_with("--qa-output="):
+				output = argument.trim_prefix("--qa-output=")
+		var ok := await _run_full_screenshot_suite(output)
+		get_tree().quit(0 if ok else 1)
 	elif arguments.has("--benchmark"):
 		if DisplayServer.get_name() == "headless":
 			push_error("The GPU benchmark requires a graphical run, not headless.")
@@ -794,71 +802,103 @@ func _place_vehicle_on_route(station_m: float, lane_offset: float = -1.85) -> vo
 	vehicle.sleeping = false
 	vehicle.freeze = false
 
-func _run_full_screenshot_suite() -> void:
-	var suite_dir := "C:/Users/Asus/OneDrive/Desktop/Game/screenshots"
-	DirAccess.make_dir_recursive_absolute(suite_dir)
+func _run_full_screenshot_suite(output: String = "") -> bool:
+	var suite_dir := ProjectSettings.globalize_path("user://diagnostics/suite_%d" % int(Time.get_unix_time_from_system())) if output.is_empty() else output
+	if not suite_dir.is_absolute_path() or (not DirAccess.dir_exists_absolute(suite_dir) and DirAccess.make_dir_recursive_absolute(suite_dir) != OK):
+		push_error("Cannot create QA screenshot directory: " + suite_dir)
+		return false
+	var saved_count := 0
 	await get_tree().create_timer(0.8).timeout
 	camera_rig.set_mode("chase")
 	await get_tree().process_frame
-	await _save_png_to(suite_dir.path_join("07_highway.png"))
+	if not await _save_png_to(suite_dir.path_join("07_highway.png")):
+		return false
+	saved_count += 1
 	camera_rig.set_mode("cockpit")
-	await get_tree().process_frame
-	await _save_png_to(suite_dir.path_join("04_cockpit.png"))
+	await get_tree().create_timer(0.45).timeout
+	if not await _save_png_to(suite_dir.path_join("04_cockpit.png")):
+		return false
+	saved_count += 1
 	camera_rig.set_mode("chase")
 	select_vehicle_by_id(&"everyday_evsedan24")
 	_place_vehicle_on_route(1680.0, -1.85)
 	camera_rig.bind(vehicle)
 	await get_tree().create_timer(0.55).timeout
-	await _save_png_to(suite_dir.path_join("05_third_person.png"))
+	if not await _save_png_to(suite_dir.path_join("05_third_person.png")):
+		return false
+	saved_count += 1
 	select_vehicle_by_id(&"suv90")
-	_place_vehicle_on_route(890.0, -1.85)
-	camera_rig.bind(vehicle)
-	await get_tree().create_timer(0.55).timeout
-	await _save_png_to(suite_dir.path_join("06_city.png"))
-	select_vehicle_by_id(&"sports_coupe72")
 	_place_vehicle_on_route(2980.0, -1.85)
 	camera_rig.bind(vehicle)
 	await get_tree().create_timer(0.55).timeout
-	await _save_png_to(suite_dir.path_join("08_countryside.png"))
+	if not await _save_png_to(suite_dir.path_join("06_city.png")):
+		return false
+	saved_count += 1
+	select_vehicle_by_id(&"sports_coupe72")
+	_place_vehicle_on_route(890.0, -1.85)
+	camera_rig.bind(vehicle)
+	await get_tree().create_timer(0.55).timeout
+	if not await _save_png_to(suite_dir.path_join("08_countryside.png")):
+		return false
+	saved_count += 1
 	_place_vehicle_on_route(2020.0, -1.85)
 	vehicle.headlights_on = true
 	world.set_time_of_day(WorldBuilder.TimeOfDay.NIGHT)
 	camera_rig.bind(vehicle)
 	await get_tree().create_timer(0.55).timeout
-	await _save_png_to(suite_dir.path_join("09_night.png"))
+	if not await _save_png_to(suite_dir.path_join("09_night.png")):
+		return false
+	saved_count += 1
 	world.set_time_of_day(WorldBuilder.TimeOfDay.AFTERNOON)
 	_road_wetness = world.set_weather(WorldBuilder.WeatherType.HEAVY_RAIN)
 	vehicle.set_surface_wetness(_road_wetness)
 	vehicle.wiper_mode = 3
 	world.update_streaming(vehicle.global_position)
 	await get_tree().create_timer(0.8).timeout
-	await _save_png_to(suite_dir.path_join("10_rain.png"))
+	if not await _save_png_to(suite_dir.path_join("10_rain.png")):
+		return false
+	saved_count += 1
 	world.set_weather(WorldBuilder.WeatherType.CLEAR)
 	vehicle.wiper_mode = 4
 	_toggle_photo_mode(true)
 	hud.photo_time_changed.emit(17.8)
 	hud.photo_fov_changed.emit(48.0)
 	await get_tree().create_timer(0.4, true).timeout
-	await _save_png_to(suite_dir.path_join("03d_photo_mode.png"))
+	if not await _save_png_to(suite_dir.path_join("03d_photo_mode.png")):
+		return false
+	saved_count += 1
 	_toggle_photo_mode(false)
 	main_menu.set_menu_open(true, "home")
 	await get_tree().create_timer(0.35, true).timeout
-	await _save_png_to(suite_dir.path_join("01_main_menu.png"))
+	if not await _save_png_to(suite_dir.path_join("01_main_menu.png")):
+		return false
+	saved_count += 1
 	main_menu.set_menu_open(true, "showroom")
 	await get_tree().create_timer(0.45, true).timeout
-	await _save_png_to(suite_dir.path_join("02_showroom.png"))
+	if not await _save_png_to(suite_dir.path_join("02_showroom.png")):
+		return false
+	saved_count += 1
 	main_menu.set_menu_open(true, "garage")
 	await get_tree().create_timer(0.45, true).timeout
-	await _save_png_to(suite_dir.path_join("03_garage.png"))
+	if not await _save_png_to(suite_dir.path_join("03_garage.png")):
+		return false
+	saved_count += 1
 	main_menu.set_menu_open(true, "upgrades")
 	await get_tree().create_timer(0.45, true).timeout
-	await _save_png_to(suite_dir.path_join("03b_upgrades.png"))
+	if not await _save_png_to(suite_dir.path_join("03b_upgrades.png")):
+		return false
+	saved_count += 1
 	main_menu.set_menu_open(true, "settings")
 	await get_tree().create_timer(0.45, true).timeout
-	await _save_png_to(suite_dir.path_join("03c_settings.png"))
-	print("PHASE10_SCREENSHOT_SUITE_SAVED: 10 screenshots in ", suite_dir)
+	if not await _save_png_to(suite_dir.path_join("03c_settings.png")):
+		return false
+	saved_count += 1
+	print("PHASE10_SCREENSHOT_SUITE_SAVED: ", saved_count, " screenshots in ", suite_dir)
+	return saved_count == 13
 
 func _save_png_to(abs_path: String) -> bool:
+	if DisplayServer.get_name() == "headless":
+		return false
 	await RenderingServer.frame_post_draw
 	var tex := get_viewport().get_texture()
 	if tex == null:
@@ -866,7 +906,10 @@ func _save_png_to(abs_path: String) -> bool:
 	var img := tex.get_image()
 	if img == null or img.is_empty():
 		return false
-	img.save_png(abs_path)
+	var result := img.save_png(abs_path)
+	if result != OK:
+		push_error("Screenshot write failed: " + abs_path)
+		return false
 	print("SUITE_SCREENSHOT_SAVED: ", abs_path)
 	return true
 

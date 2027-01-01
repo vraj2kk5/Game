@@ -48,6 +48,10 @@ jobs:
       - name: Validate and export Windows release
         shell: pwsh
         run: |
+          $tokens = $null
+          $errors = $null
+          [void][System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path godot-project/tools/RUN-GRAPHICAL-QA.ps1).Path, [ref]$tokens, [ref]$errors)
+          if ($errors.Count -gt 0) { throw ($errors | Out-String) }
           python godot-project/tools/build_release.py --godot "$env:GODOT_EXE" --output release/apex-windows
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Upload portable Windows build and verification manifest
@@ -58,6 +62,8 @@ jobs:
             release/apex-windows/APEX-HORIZON.exe
             release/apex-windows/APEX-HORIZON.pck
             release/apex-windows/build-manifest.json
+            release/apex-windows/RUN-GRAPHICAL-QA.cmd
+            release/apex-windows/RUN-GRAPHICAL-QA.ps1
           if-no-files-found: error
       - name: Upload verification logs
         if: always()

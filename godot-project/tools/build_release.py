@@ -115,6 +115,11 @@ def main():
                 env=isolated_env(tmp / "exe-launch"))
             native_launch = True
         files = [pack] if args.pack_only else [target, pack]
+        if not args.pack_only:
+            for name in ("RUN-GRAPHICAL-QA.cmd", "RUN-GRAPHICAL-QA.ps1"):
+                dest = out / name
+                shutil.copyfile(PROJECT / "tools" / name, dest)
+                files.append(dest)
         manifest = {
             "source_commit": commit, "godot_version": version, "pack_only": args.pack_only,
             "source_tests_passed": not args.skip_tests, "pack_headless_launch": True,
