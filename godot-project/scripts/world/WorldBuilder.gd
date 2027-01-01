@@ -46,6 +46,7 @@ var _base_sun_energy := 1.42
 var exposure_override := -1.0
 
 func build() -> void:
+	process_mode = Node.PROCESS_MODE_PAUSABLE
 	_build_environment()
 	_build_route()
 	_prepare_auxiliary_curves()
@@ -389,10 +390,11 @@ func _prepare_expansion_curves() -> void:
 			var wiggle := sin(u * TAU * 2.5) * 80.0 * profile
 			var lateral := lat_peak * profile + wiggle
 			var pos := pt + side * lateral
-			if absf(lateral) < 1.0:
-				pos.y = pt.y
-			else:
-				pos.y = _terrain_height(pos.x, pos.z) + ROAD_TERRAIN_CLEARANCE + elev * profile
+			# Blend the district approach to the main carriageway grade. A
+			# one-metre switch in height created overlapping, stepped road
+			# surfaces at shallow endpoint merges.
+			var terrain_grade := _terrain_height(pos.x, pos.z) + ROAD_TERRAIN_CLEARANCE + elev * profile
+			pos.y = lerpf(pt.y, terrain_grade, smoothstep(8.0, 45.0, absf(lateral)))
 			pts.append(pos)
 		for i in range(pts.size()):
 			var tv: Vector3
@@ -1611,13 +1613,33 @@ func _build_guardrails(parent: Node3D, route_length: float) -> void:
 			parent.add_child(rail)
 
 func _make_guardrail_multimesh(mesh: Mesh, side_sign: float, spacing: float, route_length: float, height: float, follow_slope: bool) -> MultiMesh:
-	var count := int(floor(route_length / spacing)) + 1
+	var junctions: Array[float] = []
+	var connecting: Array[Curve3D] = []
+	connecting.append_array(auxiliary_routes)
+	for ex in expansion_routes:
+		if not ex.has("service") and not ex.get("parking", false):
+			connecting.append(ex["curve"])
+	for curve in connecting:
+		for endpoint in [curve.sample_baked(0.0), curve.sample_baked(curve.get_baked_length())]:
+			var station := route.get_closest_offset(endpoint)
+			if route.sample_baked(station).distance_to(endpoint) <= 2.0:
+				junctions.append(station)
+	var stations: Array[float] = []
+	for i in range(int(floor(route_length / spacing)) + 1):
+		var d := minf(float(i) * spacing, route_length)
+		var clear := true
+		for station in junctions:
+			if absf(d - station) < 40.0:
+				clear = false
+				break
+		if clear:
+			stations.append(d)
 	var multimesh := MultiMesh.new()
 	multimesh.transform_format = MultiMesh.TRANSFORM_3D
 	multimesh.mesh = mesh
-	multimesh.instance_count = count
-	for index in range(count):
-		var distance := minf(float(index) * spacing, route_length)
+	multimesh.instance_count = stations.size()
+	for index in range(stations.size()):
+		var distance := stations[index]
 		var point := route.sample_baked(distance, true)
 		var tangent := _route_tangent(distance)
 		var side := Vector3(-tangent.z, 0.0, tangent.x).normalized()

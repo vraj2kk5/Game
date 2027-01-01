@@ -104,6 +104,20 @@ func _run() -> void:
 	_check(_mode.active_mode == "Unlimited Free Roam" and not _mode.mission_active, "Unknown mode safely falls back to free roam")
 	_mode.start_mode("City Driving")
 	_check(_mode._checkpoints.size() == 3, "City route gates are initialized")
+	_check(_mode.process_mode == Node.PROCESS_MODE_PAUSABLE and _car.process_mode == Node.PROCESS_MODE_PAUSABLE and world.process_mode == Node.PROCESS_MODE_PAUSABLE, "Mission, vehicle and weather are pausable children")
+	_mode.set_process(true)
+	_car.set_process(true)
+	_mode.elapsed_s = 1.0
+	_car.linear_velocity = Vector3(0, 0, -10.0)
+	var before_odo := _car.odometer_km
+	var before_fuel := _car.fuel_level
+	paused = true
+	for i in range(5):
+		await process_frame
+	_check(is_equal_approx(_mode.elapsed_s, 1.0) and is_equal_approx(_car.odometer_km, before_odo) and is_equal_approx(_car.fuel_level, before_fuel), "Pause does not advance time, odometer or fuel")
+	paused = false
+	_mode.set_process(false)
+	_car.set_process(false)
 	_mode.start_mode("Unlimited Free Roam")
 	_check(not _mode.mission_active, "Free roam remains unrestricted")
 	_car.global_position = garage + Vector3.UP

@@ -25,3 +25,6 @@ Launch the matching executable on Windows 11 with the GTX 1650. Use the Medium p
 ```
 
 Use actual GPU identity and frame-time logs, not a headless run, to compare to the original 30–60 FPS target. A benchmark run must be graphical; the simulator rejects headless benchmarking. Until a matching Windows release and target laptop check pass, the latest source cannot be called release-ready.
+
+## Adaptive graphical quality
+In Settings, select the Medium preset and optionally enable **Adaptive resolution (45 FPS target)**. Automatic adjustment is opt-in and bounded to the selected preset's ceiling; traffic density and driving behavior remain independent. The benchmark locks manual scale and uses static rendered expressway/city/cockpit workloads, so it is not affected by adaptive scaling or personal saves. No automated benchmark is a substitute for real driving and visual inspection.

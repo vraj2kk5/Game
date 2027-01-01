@@ -154,8 +154,16 @@ var _ownership_cb: CheckButton
 var _controller_label: Label
 var _keybind_buttons: Dictionary = {}
 var _listening_action := ""
+var _adaptive_toggle: CheckButton
+var _quality_label: Label
+var _fov_slider: HSlider
+var _fov_label: Label
+var _volume_slider: HSlider
+var _volume_label: Label
+var _density_label: Label
 var _settings_state: Dictionary = {
 	"preset": "Medium",
+	"adaptive_resolution": false,
 	"render_scale": 0.90,
 	"msaa": 1,
 	"ssao": true,
@@ -204,6 +212,25 @@ func set_customization_preview(customization: Dictionary) -> void:
 	_refresh_all()
 	if _showroom_stage != null:
 		_showroom_stage.apply_customization_preview(_current_customization)
+
+func set_graphics_state(state: Dictionary) -> void:
+	for key in state:
+		if _settings_state.has(key):
+			_settings_state[key] = state[key]
+	if _ownership_cb != null and state.has("ownership"):
+		_ownership_cb.set_pressed_no_signal(bool(state["ownership"]))
+	if _quality_label != null:
+		_quality_label.text = "Graphics Quality: %s" % String(_settings_state["preset"])
+	if _adaptive_toggle != null:
+		_adaptive_toggle.set_pressed_no_signal(bool(_settings_state["adaptive_resolution"]))
+	if _fov_slider != null:
+		_fov_slider.set_value_no_signal(float(_settings_state["fov"]))
+		_fov_label.text = "Camera FOV: %d deg" % int(_settings_state["fov"])
+	if _volume_slider != null:
+		_volume_slider.set_value_no_signal(float(_settings_state["volume_pct"]))
+		_volume_label.text = "Audio Volume: %d%%" % int(_settings_state["volume_pct"])
+	if _density_label != null:
+		_density_label.text = "Traffic Density: %d%%" % roundi(float(_settings_state["traffic_density"]) * 100.0)
 
 func set_mission_records(records: Dictionary) -> void:
 	var completions := 0
@@ -1100,7 +1127,8 @@ func _build_settings_tab(parent: Control) -> void:
 	box.add_child(_profile_btn)
 
 	var gfx_lbl := Label.new()
-	gfx_lbl.text = "Graphics Quality Presets:"
+	gfx_lbl.text = "Graphics Quality: Medium"
+	_quality_label = gfx_lbl
 	gfx_lbl.add_theme_font_size_override("font_size", 12)
 	box.add_child(gfx_lbl)
 	var g_row := HBoxContainer.new()
@@ -1123,10 +1151,20 @@ func _build_settings_tab(parent: Control) -> void:
 		)
 		g_row.add_child(gb)
 
+	_adaptive_toggle = CheckButton.new()
+	_adaptive_toggle.text = "Adaptive resolution (45 FPS target)"
+	_adaptive_toggle.tooltip_text = "When sustained FPS is low, lower 3D scale only; never change traffic or driving physics."
+	_adaptive_toggle.toggled.connect(func(on: bool) -> void:
+		_settings_state["adaptive_resolution"] = on
+		graphics_changed.emit(_settings_state.duplicate())
+	)
+	box.add_child(_adaptive_toggle)
 	var fov_lbl := Label.new()
 	fov_lbl.text = "Camera FOV: 68 deg"
+	_fov_label = fov_lbl
 	box.add_child(fov_lbl)
 	var fov_s := HSlider.new()
+	_fov_slider = fov_s
 	fov_s.min_value = 54.0
 	fov_s.max_value = 88.0
 	fov_s.step = 2.0
@@ -1140,8 +1178,10 @@ func _build_settings_tab(parent: Control) -> void:
 
 	var vol_lbl := Label.new()
 	vol_lbl.text = "Audio Volume: 85%"
+	_volume_label = vol_lbl
 	box.add_child(vol_lbl)
 	var vol_s := HSlider.new()
+	_volume_slider = vol_s
 	vol_s.min_value = 0.0
 	vol_s.max_value = 100.0
 	vol_s.step = 5.0
@@ -1155,6 +1195,7 @@ func _build_settings_tab(parent: Control) -> void:
 
 	var d_lbl := Label.new()
 	d_lbl.text = "Traffic Density: 70%"
+	_density_label = d_lbl
 	box.add_child(d_lbl)
 	var drow := HBoxContainer.new()
 	box.add_child(drow)
@@ -1165,6 +1206,7 @@ func _build_settings_tab(parent: Control) -> void:
 		var dval: float = dcfg[1]
 		db.pressed.connect(func() -> void:
 			d_lbl.text = "Traffic Density: %d%%" % int(dval * 100.0)
+			_settings_state["traffic_density"] = dval
 			traffic_density_selected.emit(dval)
 		)
 		drow.add_child(db)

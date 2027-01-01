@@ -173,6 +173,7 @@ func cleanup() -> void:
 	_mirror_quad = null
 
 func build(world_builder: WorldBuilder = null, vehicle_definition: VehicleDefinition = null) -> void:
+	process_mode = Node.PROCESS_MODE_PAUSABLE
 	cleanup()
 	route_world = world_builder
 	definition = vehicle_definition if vehicle_definition != null else VehicleRegistry.get_definition(VehicleRegistry.DEFAULT_VEHICLE)

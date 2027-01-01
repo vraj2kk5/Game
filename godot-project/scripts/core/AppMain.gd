@@ -22,6 +22,8 @@ var _last_reward_odo := 0.0
 var _autosave_accum := 0.0
 var _scene_load_ms := 0.0
 var _station_feedback_until_msec := 0
+var _adaptive_resolution := preload("res://scripts/core/AdaptiveResolution.gd").new()
+var _diagnostic_session := false
 
 func _ready() -> void:
 	var t0 := Time.get_ticks_usec()
@@ -40,7 +42,9 @@ func _ready() -> void:
 		push_error("Vehicle registry is empty; cannot start the driving scene.")
 		return
 
-	var saved := SaveManager.load_state()
+	var uargs := OS.get_cmdline_user_args()
+	_diagnostic_session = uargs.has("--capture-screenshot") or uargs.has("--capture-screenshots") or uargs.has("--capture-suite") or uargs.has("--benchmark")
+	var saved := {} if _diagnostic_session else SaveManager.load_state()
 	if saved.has("customizations") and saved["customizations"] is Dictionary:
 		_saved_customizations = (saved["customizations"] as Dictionary).duplicate(true)
 	if saved.has("credits"):
@@ -57,9 +61,7 @@ func _ready() -> void:
 		input_manager.apply_keybinds(saved["keybinds"] as Dictionary)
 
 	var initial_id: StringName = VehicleRegistry.DEFAULT_VEHICLE
-	var uargs := OS.get_cmdline_user_args()
-	var is_diag := uargs.has("--capture-screenshot") or uargs.has("--capture-screenshots") or uargs.has("--capture-suite") or uargs.has("--benchmark")
-	if not is_diag:
+	if not _diagnostic_session:
 		if saved.has("vehicle_id"):
 			initial_id = StringName(String(saved["vehicle_id"]))
 	_vehicle_index = _find_vehicle_index(initial_id)
@@ -76,7 +78,7 @@ func _ready() -> void:
 		world.set_night_mode(true)
 
 	var restored_pos := false
-	if not is_diag:
+	if not _diagnostic_session:
 		if saved.has("player_pos") and saved["player_pos"] is Array and (saved["player_pos"] as Array).size() == 3:
 			var arr: Array = saved["player_pos"]
 			vehicle.global_position = Vector3(float(arr[0]), float(arr[1]) + 0.15, float(arr[2]))
@@ -414,6 +416,7 @@ func _switch_to_index(target_index: int, preserve_transform: bool) -> bool:
 	_last_reward_odo = vehicle.odometer_km
 	if not _sim_options.is_empty():
 		_apply_sim_options(_sim_options)
+	vehicle.ownership_enabled = bool(_saved_settings.get("ownership", true))
 	if camera_rig != null:
 		camera_rig.bind(vehicle)
 	if hud != null:
@@ -429,6 +432,8 @@ func _switch_to_index(target_index: int, preserve_transform: bool) -> bool:
 	return true
 
 func save_progress(feedback: String = "") -> bool:
+	if _diagnostic_session:
+		return true
 	if vehicle == null or not is_instance_valid(vehicle) or vehicle.definition == null:
 		return false
 	_store_current_customization()
@@ -456,23 +461,36 @@ func save_progress(feedback: String = "") -> bool:
 func _apply_graphics_settings(s: Dictionary) -> void:
 	for k in s:
 		_saved_settings[k] = s[k]
+	var settings := _saved_settings
+	var manual_scale := clampf(float(settings.get("render_scale", 0.90)), 0.7, 1.0)
+	_adaptive_resolution.configure(bool(settings.get("adaptive_resolution", false)) and not _diagnostic_session, manual_scale)
 	var vp := get_viewport()
 	if vp != null:
-		vp.scaling_3d_scale = clampf(float(s.get("render_scale", 1.0)), 0.7, 1.0)
-		var msaa_idx := int(s.get("msaa", 1))
+		vp.scaling_3d_scale = _adaptive_resolution.scale
+		var msaa_idx := int(settings.get("msaa", 1))
 		vp.msaa_3d = [Viewport.MSAA_DISABLED, Viewport.MSAA_2X, Viewport.MSAA_4X][clampi(msaa_idx, 0, 2)]
 	if world != null and world.world_environment != null and world.world_environment.environment != null:
-		world.world_environment.environment.ssao_enabled = bool(s.get("ssao", true))
-	if camera_rig != null and s.has("fov"):
-		camera_rig.set_chase_fov(float(s["fov"]))
-	if traffic != null and s.has("traffic_density"):
-		traffic.set_density(float(s["traffic_density"]))
-	if s.has("volume_pct"):
-		var lin := clampf(float(s["volume_pct"]) / 100.0, 0.001, 1.0)
+		world.world_environment.environment.ssao_enabled = bool(settings.get("ssao", true))
+	if camera_rig != null and settings.has("fov"):
+		camera_rig.set_chase_fov(float(settings["fov"]))
+	if traffic != null and settings.has("traffic_density"):
+		traffic.set_density(float(settings["traffic_density"]))
+	if settings.has("volume_pct"):
+		var lin := clampf(float(settings["volume_pct"]) / 100.0, 0.001, 1.0)
 		AudioServer.set_bus_volume_db(0, linear_to_db(lin))
-		AudioServer.set_bus_mute(0, float(s["volume_pct"]) <= 0.5)
+		AudioServer.set_bus_mute(0, float(settings["volume_pct"]) <= 0.5)
+	if vehicle != null and settings.has("ownership"):
+		vehicle.ownership_enabled = bool(settings["ownership"])
+	if main_menu != null:
+		main_menu.set_graphics_state(settings)
+
 
 func _process(delta: float) -> void:
+	if _adaptive_resolution.enabled and DisplayServer.get_name() != "headless" and not get_tree().paused and (camera_rig == null or not camera_rig.photo_mode_active):
+		if _adaptive_resolution.sample(delta):
+			get_viewport().scaling_3d_scale = _adaptive_resolution.scale
+	else:
+		_adaptive_resolution.reset_sampling()
 	if get_tree() != null and not get_tree().paused:
 		_autosave_accum += delta
 		if _autosave_accum >= 30.0:
@@ -853,25 +871,35 @@ func _save_png_to(abs_path: String) -> bool:
 	return true
 
 func _run_gtx1650_benchmark() -> void:
-	print("BENCHMARK_START gpu=", RenderingServer.get_video_adapter_name(), " scene_load_ms=", snappedf(_scene_load_ms, 0.1))
+	print("BENCHMARK_START gpu=", RenderingServer.get_video_adapter_name(), " resolution=", get_window().size, " scene_load_ms=", snappedf(_scene_load_ms, 0.1))
 	var configs := [
 		{"name": "Low_1080p", "render_scale": 0.80, "msaa": 0, "ssao": false, "weather": WorldBuilder.WeatherType.CLEAR, "tod": WorldBuilder.TimeOfDay.MORNING},
 		{"name": "Medium_1080p_Recommended", "render_scale": 0.90, "msaa": 1, "ssao": true, "weather": WorldBuilder.WeatherType.CLEAR, "tod": WorldBuilder.TimeOfDay.MORNING},
 		{"name": "High_1080p", "render_scale": 1.00, "msaa": 2, "ssao": true, "weather": WorldBuilder.WeatherType.CLEAR, "tod": WorldBuilder.TimeOfDay.MORNING},
-		{"name": "Night_HeavyRain_Medium", "render_scale": 0.90, "msaa": 1, "ssao": true, "weather": WorldBuilder.WeatherType.HEAVY_RAIN, "tod": WorldBuilder.TimeOfDay.NIGHT},
+		{"name": "City_Cockpit_Medium", "render_scale": 0.90, "msaa": 1, "ssao": true, "weather": WorldBuilder.WeatherType.CLEAR, "tod": WorldBuilder.TimeOfDay.MORNING, "station": 3020.0, "camera": "cockpit"},
+		{"name": "Night_HeavyRain_Medium", "render_scale": 0.90, "msaa": 1, "ssao": true, "weather": WorldBuilder.WeatherType.HEAVY_RAIN, "tod": WorldBuilder.TimeOfDay.NIGHT, "station": 3020.0, "camera": "cockpit"},
 	]
 	for cfg in configs:
+		var station := float(cfg.get("station", 2000.0))
+		var fwd := world.get_forward_at(station)
+		var side := Vector3(-fwd.z, 0.0, fwd.x).normalized()
+		vehicle.freeze = true
+		vehicle.linear_velocity = Vector3.ZERO
+		vehicle.angular_velocity = Vector3.ZERO
+		vehicle.global_position = world.route.sample_baked(station, true) - side * 1.85 + Vector3.UP * 0.15
+		vehicle.global_basis = Basis.looking_at(fwd, Vector3.UP)
+		camera_rig.set_mode(String(cfg.get("camera", "chase")))
 		_apply_graphics_settings(cfg)
 		world.set_time_of_day(int(cfg["tod"]))
 		_road_wetness = world.set_weather(int(cfg["weather"]))
 		vehicle.set_surface_wetness(_road_wetness)
 		vehicle.headlights_on = (int(cfg["tod"]) == WorldBuilder.TimeOfDay.NIGHT)
 		world.update_streaming(vehicle.global_position)
-		for _w in range(25):
+		for _w in range(90):
 			await get_tree().process_frame
 		var frame_ms_list: Array[float] = []
 		var t_prev := Time.get_ticks_usec()
-		for _f in range(150):
+		for _f in range(300):
 			await get_tree().process_frame
 			var now := Time.get_ticks_usec()
 			frame_ms_list.append(float(now - t_prev) / 1000.0)

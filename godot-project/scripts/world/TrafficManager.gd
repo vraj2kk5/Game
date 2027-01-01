@@ -24,6 +24,8 @@ const HIGHWAY_END := 2680.0
 const MERGE_DISTANCE := 100.0
 const DISTRICT_VISIBILITY_RADIUS := 420.0
 const DISTRICT_SCAN_STEP := 16.0
+const NETWORK_ROUTE_SPECS := [{"name": "WesternCityLoop", "dir": -1.0}, {"name": "VillageCountrysideRing", "dir": 1.0}]
+const NETWORK_MERGE_CLEARANCE := 45.0
 const DISTRICT_ROAD_NAMES := ["WesternCityLoop", "IndustrialCargoLoop", "VillageCountrysideRing", "CoastalOuterBypass", "CityCommercialDistrictLoop", "ExpresswayServiceBypass"]
 
 var _world: WorldBuilder
@@ -48,6 +50,8 @@ func setup(world_builder: WorldBuilder, player_vehicle: Node3D) -> void:
 		_spawn_pool(POOL_SIZE)
 		_spawn_district_pool()
 		_spawn_urban_pedestrians()
+		if _world.has_node("SplineRoad"):
+			call_deferred("_prepare_network_routes")
 
 func _spawn_urban_pedestrians() -> void:
 	if _world == null or _world.route == null:
@@ -310,6 +314,212 @@ func _spawn_district_pool() -> void:
 				"cur_speed": base_speed, "base_speed": base_speed})
 	set_density(_density)
 
+# The full world exposes collision meshes only after entering the physics
+# space. Route candidates are rejected if either lane leaves a real road.
+func _prepare_network_routes() -> void:
+	await get_tree().physics_frame
+	await get_tree().physics_frame
+	if not is_instance_valid(_world) or not is_inside_tree():
+		return
+	var planner := preload("res://scripts/world/TrafficRoutePlanner.gd").new()
+	for spec in NETWORK_ROUTE_SPECS:
+		for agent in _district_agents:
+			var road := _district_corridors[int(agent["road"])]
+			if road["name"] != spec["name"] or not is_equal_approx(float(agent["dir"]), float(spec["dir"])):
+				continue
+			var plan: Dictionary = planner.create(_world, road["curve"], float(agent["dir"]))
+			if not plan.is_empty() and _conform_network_plan(plan) and _network_path_supported(plan["curve"]):
+				var c := plan["curve"] as Curve3D
+				var previous := _district_position(road["curve"], float(agent["dist"]), float(agent["lane"]))
+				var station := c.get_closest_offset(previous)
+				# Never change an already visible vehicle's position abruptly.
+				if previous.distance_to(c.sample_baked(station, true)) < 2.0:
+					agent["network"] = plan
+					agent["network_d"] = station
+					agent["merge_reserved"] = station > float(plan["hold_d"])
+					agent["on_district"] = true
+			break
+
+func _network_ray(pos: Vector3, excluded: Array[RID]) -> Dictionary:
+	var query := PhysicsRayQueryParameters3D.create(pos + Vector3.UP * 1.6, pos - Vector3.UP * 1.6)
+	query.exclude = excluded
+	return _world.get_world_3d().direct_space_state.intersect_ray(query)
+
+func _network_exclusions() -> Array[RID]:
+	var excluded: Array[RID] = []
+	for group in [_agents, _district_agents]:
+		for agent in group:
+			excluded.append((agent["body"] as AnimatableBody3D).get_rid())
+	if _player is CollisionObject3D:
+		excluded.append((_player as CollisionObject3D).get_rid())
+	return excluded
+
+func _conform_network_plan(plan: Dictionary) -> bool:
+	var source := plan["curve"] as Curve3D
+	var roads := _world.get_node_or_null("SplineRoad")
+	var excluded := _network_exclusions()
+	var conformed := Curve3D.new()
+	conformed.bake_interval = 1.0
+	var steps := ceili(source.get_baked_length() / 3.0)
+	var previous := Vector3.ZERO
+	for i in range(steps + 1):
+		var p := source.sample_baked(source.get_baked_length() * float(i) / steps, true)
+		var hit := _network_ray(p, excluded)
+		if hit.is_empty() or not roads.is_ancestor_of(hit["collider"]) or absf(float(hit["position"].y) - p.y) > 1.4:
+			return false
+		p.y = float(hit["position"].y) + 0.025
+		if i > 0 and absf(p.y - previous.y) > 1.6:
+			return false
+		conformed.add_point(p)
+		previous = p
+	for key in ["entry_d", "merge_d", "hold_d"]:
+		plan[key] = conformed.get_closest_offset(source.sample_baked(float(plan[key]), true))
+	plan["curve"] = conformed
+	return true
+
+func _network_path_supported(path: Curve3D) -> bool:
+	var roads := _world.get_node_or_null("SplineRoad")
+	if roads == null:
+		return false
+	var excluded := _network_exclusions()
+	for station in range(0, ceili(path.get_baked_length()), 6):
+		var pos := path.sample_baked(float(station), true)
+		var hit := _network_ray(pos, excluded)
+		if hit.is_empty() or not roads.is_ancestor_of(hit["collider"]) or absf(float(hit["position"].y) - pos.y) > 0.55:
+			return false
+	return true
+
+func _district_agent_pos(agent: Dictionary) -> Vector3:
+	if agent.has("network"):
+		var c := agent["network"]["curve"] as Curve3D
+		return c.sample_baked(float(agent["network_d"]), true)
+	var road := _district_corridors[int(agent["road"])]
+	return _district_position(road["curve"], float(agent["dist"]), float(agent["lane"]))
+
+func _network_obstacles(agent: Dictionary, active_count: int, has_player: bool, player_pos: Vector3) -> Array[Dictionary]:
+	var obstacles: Array[Dictionary] = []
+	var pos := _district_agent_pos(agent)
+	for j in range(int(round(_agents.size() * _density))):
+		var other := _agents[j]
+		var p := _position_at(float(other["dist"]), float(other["lane"]))
+		if p.distance_squared_to(pos) < 70.0 * 70.0:
+			obstacles.append({"pos": p, "width": other["width"], "length": other["length"], "velocity": _world.get_forward_at(float(other["dist"])) * float(other["dir"]) * float(other["cur_speed"])})
+	for j in range(active_count):
+		var other := _district_agents[j]
+		if other["body"] == agent["body"]:
+			continue
+		var p := _district_agent_pos(other)
+		if p.distance_squared_to(pos) >= 70.0 * 70.0:
+			continue
+		var forward := _world._curve_tangent(other["network"]["curve"], float(other["network_d"])) if other.has("network") else _world._curve_tangent(_district_corridors[int(other["road"])]["curve"], float(other["dist"])) * float(other["dir"])
+		obstacles.append({"pos": p, "width": other["width"], "length": other["length"], "velocity": forward * float(other["cur_speed"])})
+	if has_player and player_pos.distance_squared_to(pos) < 75.0 * 75.0:
+		var velocity := (_player as RigidBody3D).linear_velocity if _player is RigidBody3D else Vector3.ZERO
+		obstacles.append({"pos": player_pos, "width": 2.2, "length": 5.2, "velocity": velocity})
+	return obstacles
+
+func _merge_clear(main_station: float, has_player: bool, player_pos: Vector3) -> bool:
+	for i in range(int(round(_agents.size() * _density))):
+		if absf(float(_agents[i]["dist"]) - main_station) < NETWORK_MERGE_CLEARANCE:
+			return false
+	if has_player:
+		var player_d := _world.route.get_closest_offset(player_pos)
+		if absf(player_d - main_station) < NETWORK_MERGE_CLEARANCE and _world.route.sample_baked(player_d).distance_to(player_pos) < 8.0:
+			return false
+	return true
+
+func _update_network_agent(agent: Dictionary, active_count: int, delta: float, has_player: bool, player_pos: Vector3, night_on: bool) -> void:
+	var plan: Dictionary = agent["network"]
+	var path := plan["curve"] as Curve3D
+	var d := float(agent["network_d"])
+	var speed := float(agent["cur_speed"])
+	var end := path.get_baked_length()
+	var body := agent["body"] as AnimatableBody3D
+	var length := float(agent["length"])
+	if end - d <= 0.1 and speed < 0.2:
+		var entry := path.sample_baked(0.0)
+		var old := path.sample_baked(end)
+		var entry_clear := true
+		for j in range(int(round(_agents.size() * _density))):
+			if _position_at(_agents[j]["dist"], _agents[j]["lane"]).distance_to(entry) < 28.0:
+				entry_clear = false
+		for j in range(active_count):
+			if _district_agents[j]["body"] != body and _district_agent_pos(_district_agents[j]).distance_to(entry) < 28.0:
+				entry_clear = false
+		if entry_clear and (not has_player or (old.distance_to(player_pos) > DISTRICT_VISIBILITY_RADIUS and entry.distance_to(player_pos) > DISTRICT_VISIBILITY_RADIUS)):
+			d = 0.0
+			agent["network_d"] = d
+			agent["merge_reserved"] = false
+	var travel_limit := maxf(end - d, 0.0)
+	var desired := minf(float(agent["base_speed"]), _braking_speed(travel_limit))
+	# Reserve the gap from a holding location outside the main travel lanes;
+	# once the merge begins the main-road agents see this car in their snapshot.
+	var hold := float(plan["hold_d"])
+	if not bool(agent["merge_reserved"]) and d >= hold - 50.0:
+		if _merge_clear(float(plan["main_exit"]), has_player, player_pos):
+			agent["merge_reserved"] = true
+		else:
+			var gap := maxf(hold - d, 0.0)
+			desired = minf(desired, _braking_speed(gap))
+			travel_limit = minf(travel_limit, gap)
+	if absf(d - float(plan["entry_d"])) < 30.0 or absf(d - float(plan["merge_d"])) < 30.0:
+		desired = minf(desired, 7.0)
+	var tangent := _world._curve_tangent(path, d)
+	var bend := tangent.angle_to(_world._curve_tangent(path, minf(end, d + 12.0)))
+	desired = minf(desired, lerpf(12.0, 5.0, clampf(bend / 0.65, 0.0, 1.0)))
+	for obstacle in _network_obstacles(agent, active_count, has_player, player_pos):
+		var p: Vector3 = obstacle["pos"]
+		var station := path.get_closest_offset(p)
+		var near := path.sample_baked(station, true)
+		var lateral := Vector2(p.x - near.x, p.z - near.z).length()
+		if absf(p.y - near.y) > 3.0 or lateral > (float(agent["width"]) + float(obstacle["width"])) * 0.5 + 0.4:
+			continue
+		var ahead := station - d
+		if ahead <= 0.0 or ahead > 60.0:
+			continue
+		var gap := maxf(ahead - (length + float(obstacle["length"])) * 0.5 - STANDSTILL_GAP, 0.0)
+		var velocity: Vector3 = obstacle["velocity"]
+		desired = minf(desired, _following_speed(gap, maxf(velocity.dot(_world._curve_tangent(path, station)), 0.0), speed))
+		travel_limit = minf(travel_limit, gap)
+	var next_speed := move_toward(speed, desired, delta * (BRAKE_DECEL if desired < speed else ACCEL))
+	var step := minf(next_speed * delta, travel_limit)
+	next_speed = minf(next_speed, step / maxf(delta, 0.00001))
+	d = clampf(d + step, 0.0, end)
+	agent["network_d"] = d
+	agent["cur_speed"] = next_speed
+	var pos := path.sample_baked(d, true)
+	var district := _district_corridors[int(agent["road"])]["curve"] as Curve3D
+	agent["dist"] = district.get_closest_offset(pos)
+	agent["on_district"] = district.sample_baked(float(agent["dist"])).distance_to(pos) < 4.0
+	var in_range := not has_player or pos.distance_to(player_pos) <= DISTRICT_VISIBILITY_RADIUS
+	if not body.visible and has_player and pos.distance_to(player_pos) < length * 0.5 + 5.0:
+		in_range = false
+	if in_range:
+		body.global_position = pos
+		body.global_basis = Basis.looking_at(_world._curve_tangent(path, d), Vector3.UP)
+	_set_body_active(body, in_range)
+	var head := agent["head"] as StandardMaterial3D
+	var tail := agent["tail"] as StandardMaterial3D
+	head.emission_energy_multiplier = 3.2 if night_on else 0.0
+	tail.emission_energy_multiplier = 4.5 if next_speed < speed - 0.015 or desired < 0.2 else (1.3 if night_on else 0.0)
+
+func _network_main_snapshots() -> Array[Dictionary]:
+	var result: Array[Dictionary] = []
+	for i in range(int(round(_district_agents.size() * _density))):
+		var agent := _district_agents[i]
+		if not agent.has("network"):
+			continue
+		var pos := _district_agent_pos(agent)
+		var main_d := _world.route.get_closest_offset(pos)
+		var center := _world.route.sample_baked(main_d, true)
+		var lane := (pos - center).dot(_side_at(main_d))
+		if absf(pos.y - center.y) > 2.2 or absf(lane) > 5.0 or center.distance_to(pos) > 6.0:
+			continue
+		var forward := _world._curve_tangent(agent["network"]["curve"], float(agent["network_d"]))
+		var alignment := forward.dot(_world.get_forward_at(main_d))
+		result.append({"dist": main_d, "lane": lane, "width": agent["width"], "length": agent["length"], "dir": 1.0 if alignment > 0.0 else -1.0, "cur_speed": absf(alignment) * float(agent["cur_speed"])})
+	return result
+
 func _district_side(c: Curve3D, station: float) -> Vector3:
 	var tangent := _world._curve_tangent(c, station)
 	return Vector3(-tangent.z, 0, tangent.x).normalized()
@@ -339,6 +549,9 @@ func _update_district_traffic(delta: float, has_player: bool, player_pos: Vector
 		if i >= active_count:
 			_set_body_active(body, false)
 			continue
+		if agent.has("network"):
+			_update_network_agent(agent, active_count, delta, has_player, player_pos, night_on)
+			continue
 		var road_index := int(agent["road"])
 		var road := _district_corridors[road_index]
 		var c := road["curve"] as Curve3D
@@ -355,7 +568,7 @@ func _update_district_traffic(delta: float, has_player: bool, player_pos: Vector
 			var entry_pos := _district_position(c, entry, lane)
 			var entry_clear := true
 			for j in range(active_count):
-				if i != j and int(_district_agents[j]["road"]) == road_index and absf(float(_district_agents[j]["dist"]) - entry) < 24.0 and _lanes_overlap(lane, lane, float(_district_agents[j]["lane"]), float(agent["width"]), float(_district_agents[j]["width"])):
+				if i != j and bool(_district_agents[j].get("on_district", true)) and int(_district_agents[j]["road"]) == road_index and absf(float(_district_agents[j]["dist"]) - entry) < 24.0 and _lanes_overlap(lane, lane, float(_district_agents[j]["lane"]), float(agent["width"]), float(_district_agents[j]["width"])):
 					entry_clear = false
 			if entry_clear and (not has_player or (old_pos.distance_to(player_pos) > DISTRICT_VISIBILITY_RADIUS and entry_pos.distance_to(player_pos) > DISTRICT_VISIBILITY_RADIUS)):
 				d = entry
@@ -369,6 +582,8 @@ func _update_district_traffic(delta: float, has_player: bool, player_pos: Vector
 			if i == j:
 				continue
 			var other := snapshot[j]
+			if other.has("network") and not bool(other.get("on_district", false)):
+				continue
 			if int(other["road"]) != road_index or not _lanes_overlap(lane, lane, float(other["lane"]), float(agent["width"]), float(other["width"])):
 				continue
 			var ahead := (float(other["dist"]) - d) * direction
@@ -459,6 +674,7 @@ func _physics_process(delta: float) -> void:
 	var snapshot: Array[Dictionary] = []
 	for i in range(active_count):
 		snapshot.append(_agents[i].duplicate())
+	snapshot.append_array(_network_main_snapshots())
 	var reserved_lanes: Array[Dictionary] = []
 	for i in range(_agents.size()):
 		var agent := _agents[i]

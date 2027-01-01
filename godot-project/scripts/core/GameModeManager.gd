@@ -55,6 +55,7 @@ var custom_config: Dictionary = {
 var _beacon: MeshInstance3D
 
 func setup(world_builder: WorldBuilder, player_vehicle: VehicleController, navigation_map: Control) -> void:
+	process_mode = Node.PROCESS_MODE_PAUSABLE
 	world = world_builder
 	vehicle = player_vehicle
 	nav_map = navigation_map

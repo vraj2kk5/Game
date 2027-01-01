@@ -23,7 +23,7 @@ TESTS = [
     "powertrain_validation", "powertrain_integration", "cockpit_validation",
     "audio_validation", "road_network_validation", "service_validation",
     "traffic_validation", "service_access_validation", "district_traffic_validation",
-    "damage_validation", "mission_validation", "validation",
+    "damage_validation", "mission_validation", "network_traffic_validation", "graphics_validation", "validation",
 ]
 
 
