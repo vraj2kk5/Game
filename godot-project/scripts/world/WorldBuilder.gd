@@ -87,9 +87,7 @@ func get_start_position() -> Vector3:
 	return route.sample_baked(ROUTE_LENGTH * 0.5, true)
 
 func get_forward_at(distance: float) -> Vector3:
-	var current := route.sample_baked(distance, true)
-	var next := route.sample_baked(minf(distance + 2.0, route.get_baked_length()), true)
-	return (next - current).normalized()
+	return _curve_tangent(route, distance)
 
 func _build_environment() -> void:
 	var environment := Environment.new()

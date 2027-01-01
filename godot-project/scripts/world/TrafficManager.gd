@@ -13,6 +13,15 @@ const VEHICLE_PRESETS := [
 const POOL_SIZE := 20
 const VISIBILITY_RADIUS := 680.0
 const SIGNAL_STATIONS := [1100.0, 2920.0]
+const STOP_LINE_OFFSET := 7.0
+const BRAKE_DECEL := 6.0
+const ACCEL := 2.5
+const STANDSTILL_GAP := 2.5
+const FOLLOW_SECONDS := 1.3
+const END_BUFFER := 8.0
+const HIGHWAY_START := 1320.0
+const HIGHWAY_END := 2680.0
+const MERGE_DISTANCE := 100.0
 
 var _world: WorldBuilder
 var _player: Node3D
@@ -26,6 +35,7 @@ var _agent_head_mats: Array[StandardMaterial3D] = []
 var _agent_tail_mats: Array[StandardMaterial3D] = []
 
 func setup(world_builder: WorldBuilder, player_vehicle: Node3D) -> void:
+	process_mode = Node.PROCESS_MODE_PAUSABLE
 	_world = world_builder
 	_player = player_vehicle
 	if _agents.is_empty():
@@ -69,13 +79,15 @@ func set_player(player_vehicle: Node3D) -> void:
 
 func set_density(density: float) -> void:
 	_density = clampf(density, 0.0, 1.0)
-	var active_count := int(round(_agents.size() * _density))
+	# A newly enabled body is positioned before it gets a collision layer.
 	for i in range(_agents.size()):
-		var body := _agents[i]["body"] as AnimatableBody3D
-		var enabled := i < active_count
-		body.visible = enabled
-		body.collision_layer = 1 if enabled else 0
-		body.collision_mask = 1 if enabled else 0
+		if i >= int(round(_agents.size() * _density)):
+			_set_body_active(_agents[i]["body"], false)
+
+func _set_body_active(body: AnimatableBody3D, enabled: bool) -> void:
+	body.visible = enabled
+	body.collision_layer = 1 if enabled else 0
+	body.collision_mask = 1 if enabled else 0
 
 func get_signal_state() -> String:
 	var phase := fmod(_signal_time, 24.0)
@@ -92,11 +104,24 @@ func _build_traffic_signals() -> void:
 	pole_mat.albedo_color = Color(0.18, 0.20, 0.22)
 	pole_mat.metallic = 0.7
 	pole_mat.roughness = 0.35
+	var line_mat := StandardMaterial3D.new()
+	line_mat.albedo_color = Color(0.94, 0.94, 0.88)
+	line_mat.roughness = 0.85
 	for station: float in SIGNAL_STATIONS:
 		var pt := _world.route.sample_baked(station, true)
 		var tan := _world.get_forward_at(station)
 		var side := Vector3(-tan.z, 0.0, tan.x).normalized()
-		for dir_sign in [-1.0, 1.0]:
+		for dir_sign: float in [-1.0, 1.0]:
+			var line_d := station - dir_sign * STOP_LINE_OFFSET
+			var stop_line := MeshInstance3D.new()
+			stop_line.name = "StopLine_%d_%d" % [int(station), int(dir_sign)]
+			var line_mesh := BoxMesh.new()
+			line_mesh.size = Vector3(3.25, 0.015, 0.30)
+			line_mesh.material = line_mat
+			stop_line.mesh = line_mesh
+			stop_line.position = _position_at(line_d, -dir_sign * 1.80) + Vector3.UP * 0.065
+			stop_line.basis = Basis.looking_at(_world.get_forward_at(line_d) * dir_sign, Vector3.UP)
+			add_child(stop_line)
 			var pole := Node3D.new()
 			pole.name = "TrafficSignal_%d_%d" % [int(station), int(dir_sign)]
 			pole.position = pt - side * (4.6 * dir_sign)
@@ -153,8 +178,7 @@ func _spawn_pool(pool_size: int) -> void:
 		var body := AnimatableBody3D.new()
 		body.sync_to_physics = false
 		body.name = "Traffic_%s_%d" % [preset["name"], i]
-		body.collision_layer = 1
-		body.collision_mask = 1
+		_set_body_active(body, false)
 
 		var sz: Vector3 = preset["size"]
 		var col := CollisionShape3D.new()
@@ -201,7 +225,7 @@ func _spawn_pool(pool_size: int) -> void:
 		var dir_sign := 1.0 if (i % 2 == 0) else -1.0
 		# Place initial vehicles spaced realistically along the route around and beyond spawn
 		var d_offset := 48.0 + float(i) * 44.0
-		var dist := fmod(start_d + (d_offset if i % 3 != 0 else -d_offset) + route_len, route_len)
+		var dist := clampf(start_d + (d_offset if i % 3 != 0 else -d_offset), END_BUFFER, route_len - END_BUFFER)
 		var base_lane := float(preset["base_lane"])
 		var target_lane := (-base_lane) if dir_sign > 0.0 else base_lane
 		var base_speed := float(preset["speed"]) * rng.randf_range(0.92, 1.10)
@@ -214,7 +238,7 @@ func _spawn_pool(pool_size: int) -> void:
 			"target_lane": target_lane,
 			"base_speed": base_speed,
 			"cur_speed": base_speed,
-			"stalled_time": 0.0,
+			"width": sz.x,
 			"length": sz.z,
 			"preset": String(preset["name"]),
 		})
@@ -254,113 +278,137 @@ func _physics_process(delta: float) -> void:
 			var mat := mats[k] as StandardMaterial3D
 			if mat != null:
 				mat.emission_energy_multiplier = 2.6 if k == sig_state else 0.0
-	var night_on := _world.is_night() if _world.has_method("is_night") else false
-	for hm in _agent_head_mats:
-		hm.emission_energy_multiplier = 3.2 if night_on else 0.0
-	for tm in _agent_tail_mats:
-		tm.emission_energy_multiplier = 2.2 if night_on else 0.0
-
+	var night_on := _world.is_night()
 	var route_len := _world.route.get_baked_length()
-	var player_pos := _player.global_position if _player != null and is_instance_valid(_player) else Vector3(0.0, 9999.0, 0.0)
-	var player_dist := _world.route.get_closest_offset(player_pos) if _player != null and is_instance_valid(_player) else -1.0
+	var has_player := is_instance_valid(_player)
+	var player_pos := _player.global_position if has_player else Vector3.ZERO
+	var player_dist := _world.route.get_closest_offset(player_pos) if has_player else -1.0
+	var player_lane := 0.0
+	if player_dist >= 0.0:
+		var pt_p := _world.route.sample_baked(player_dist, true)
+		var side_p := _side_at(player_dist)
+		player_lane = (player_pos - pt_p).dot(side_p)
+		# Bridges, off-road players and unrelated roads should not halt traffic.
+		if absf(player_pos.y - pt_p.y) > 3.0 or absf(player_lane) > 9.0 or player_pos.distance_to(pt_p) > 12.0:
+			player_dist = -1.0
 	var active_count := int(round(_agents.size() * _density))
-
+	# All drivers read the same tick's state. An update cannot depend on pool order.
+	var snapshot: Array[Dictionary] = []
+	for i in range(active_count):
+		snapshot.append(_agents[i].duplicate())
+	var reserved_lanes: Array[Dictionary] = []
 	for i in range(_agents.size()):
 		var agent := _agents[i]
 		var body := agent["body"] as AnimatableBody3D
 		if i >= active_count:
-			body.visible = false
-			body.collision_layer = 0
+			_set_body_active(body, false)
 			continue
 
-		var d: float = float(agent["dist"])
-		var dir_sign: float = float(agent["dir"])
-		var cur_lane: float = float(agent["lane"])
-		var length_m: float = float(agent["length"])
-		var base_spd: float = float(agent["base_speed"])
-		var desired_speed := base_spd
-		var is_highway := (d >= 1320.0 and d <= 2680.0)
-		var base_lane_mag: float = float(agent["base_lane"])
-		var desired_lane: float = (-base_lane_mag) if dir_sign > 0.0 else base_lane_mag
+		var d := float(agent["dist"])
+		var direction := float(agent["dir"])
+		var lane := float(agent["lane"])
+		var inner_lane := -direction * float(agent["base_lane"])
+		var outer_lane := -direction * 5.25
+		var length_m := float(agent["length"])
+		var width_m := float(agent["width"])
+		var speed := float(agent["cur_speed"])
+		var base_speed := float(agent["base_speed"])
+		var desired_speed := base_speed
+		var travel_limit := INF
+		var end_d := route_len - END_BUFFER if direction > 0.0 else END_BUFFER
+		var end_gap := maxf((end_d - d) * direction, 0.0)
+		if end_gap <= 0.1 and speed < 0.2:
+			# The main road is not a loop. Only reinsert a car at the other end
+			# when both endpoints are out of view and the entry lane is clear.
+			var entry := END_BUFFER if direction > 0.0 else route_len - END_BUFFER
+			var old_pos := _position_at(d, lane)
+			var entry_pos := _position_at(entry, inner_lane)
+			if (not has_player or (old_pos.distance_to(player_pos) > VISIBILITY_RADIUS and entry_pos.distance_to(player_pos) > VISIBILITY_RADIUS)) and _lane_clear(i, snapshot, reserved_lanes, entry, inner_lane, width_m, player_dist, player_lane):
+				d = entry
+				lane = inner_lane
+				speed = 0.0
+				end_gap = absf(end_d - entry)
+				reserved_lanes.append({"i": i, "d": d, "lane": lane, "width": width_m})
+		travel_limit = minf(travel_limit, end_gap)
+		desired_speed = minf(desired_speed, _braking_speed(end_gap))
 
-		# 1. Check traffic signal stopping ahead & roundabout yield slowdowns
-		var at_signal := false
+		# A red/amber signal must actually stop the front bumper at its line.
 		for sig_d: float in SIGNAL_STATIONS:
-			var dist_j := absf(sig_d - d)
-			if dist_j < 40.0:
+			if absf(sig_d - d) < 45.0:
 				desired_speed = minf(desired_speed, 9.5)
-			var ahead_sig := (sig_d - d) * dir_sign
-			if sig_state != "GREEN" and ahead_sig > 4.0 and ahead_sig < 26.0:
-				desired_speed = 0.0
-				at_signal = true
+			var stop_gap := (sig_d - d) * direction - STOP_LINE_OFFSET - length_m * 0.5
+			if sig_state != "GREEN" and stop_gap >= -0.05:
+				var stopping_distance := maxf(stop_gap, 0.0)
+				desired_speed = minf(desired_speed, _braking_speed(stopping_distance))
+				travel_limit = minf(travel_limit, stopping_distance)
 
-		# 2. Check closest vehicle ahead in same direction & lane
-		var blocked_ahead := false
-		for j in range(active_count):
+		# On the expressway the outer lane is the normal left-hand lane.
+		# Only change lanes when both front and rear gaps are clear; merge
+		# well before the narrower road. Unsafe forced overtaking is removed.
+		var highway := d >= HIGHWAY_START and d <= HIGHWAY_END
+		var exit_gap := (HIGHWAY_END - d) if direction > 0.0 else (d - HIGHWAY_START)
+		var desired_lane := inner_lane
+		if highway and exit_gap > MERGE_DISTANCE:
+			desired_lane = outer_lane
+		var next_lane := lane
+		if absf(desired_lane - lane) <= 0.02:
+			next_lane = desired_lane
+		elif absf(desired_lane - lane) > 0.02 and _lane_clear(i, snapshot, reserved_lanes, d, desired_lane, width_m, player_dist, player_lane):
+			next_lane = move_toward(lane, desired_lane, delta * 1.6)
+			reserved_lanes.append({"i": i, "d": d, "lane": desired_lane, "width": width_m})
+		if highway and exit_gap <= MERGE_DISTANCE and absf(next_lane - inner_lane) > 0.1:
+			var merge_gap := maxf(exit_gap - 12.0, 0.0)
+			desired_speed = minf(desired_speed, _braking_speed(merge_gap))
+			travel_limit = minf(travel_limit, merge_gap)
+
+		# Check the entire lateral sweep, not just the destination lane.
+		for j in range(snapshot.size()):
 			if i == j:
 				continue
-			var other := _agents[j]
-			if float(other["dir"]) != dir_sign:
+			var other := snapshot[j]
+			var other_lane := float(other["lane"])
+			if not _lanes_overlap(lane, next_lane, other_lane, width_m, float(other["width"])):
 				continue
-			if absf(float(other["lane"]) - cur_lane) > 1.75:
+			var center_gap := (float(other["dist"]) - d) * direction
+			if center_gap <= 0.0:
 				continue
-			var gap := _signed_along(float(other["dist"]) - d, route_len) * dir_sign
-			var min_safe := 10.0 + (length_m + float(other["length"])) * 0.5 + float(agent["cur_speed"]) * 0.55
-			if gap > 0.0 and gap < min_safe:
-				desired_speed = minf(desired_speed, maxf(0.0, float(other["cur_speed"]) * 0.85))
-				if gap < min_safe * 0.68:
-					desired_speed = 0.0
-				blocked_ahead = true
+			var free_gap := maxf(center_gap - (length_m + float(other["length"])) * 0.5 - STANDSTILL_GAP, 0.0)
+			var leader_speed := float(other["cur_speed"]) if float(other["dir"]) == direction else 0.0
+			desired_speed = minf(desired_speed, _following_speed(free_gap, leader_speed, speed))
+			travel_limit = minf(travel_limit, free_gap)
+		if player_dist >= 0.0 and _lanes_overlap(lane, next_lane, player_lane, width_m, 2.2):
+			var player_gap := (player_dist - d) * direction
+			if player_gap > 0.0:
+				var free_gap := maxf(player_gap - length_m * 0.5 - 2.6 - STANDSTILL_GAP, 0.0)
+				var leader_speed := 0.0
+				if _player is RigidBody3D:
+					leader_speed = maxf((_player as RigidBody3D).linear_velocity.dot(_world.get_forward_at(player_dist) * direction), 0.0)
+				desired_speed = minf(desired_speed, _following_speed(free_gap, leader_speed, speed))
+				travel_limit = minf(travel_limit, free_gap)
 
-		# 3. Never overtake or collide into player's vehicle in same lane
-		if player_dist >= 0.0:
-			var pt_p := _world.route.sample_baked(player_dist, true)
-			var tan_p := _world.get_forward_at(player_dist)
-			var side_p := Vector3(-tan_p.z, 0.0, tan_p.x).normalized()
-			var player_lane := (player_pos - pt_p).dot(side_p)
-			var player_gap := _signed_along(player_dist - d, route_len) * dir_sign
-			if absf(player_lane - cur_lane) < 2.25 and player_gap > 0.0 and player_gap < 15.0 + length_m * 0.5:
-				desired_speed = 0.0
-				blocked_ahead = true
-
-		# 4. Smooth overtaking on 4-lane expressway & blocked traffic recovery
-		if blocked_ahead and is_highway:
-			var fast_lane: float = (-5.25) if dir_sign > 0.0 else 5.25
-			if _lane_clear(i, active_count, d, dir_sign, fast_lane, route_len, player_dist, player_pos):
-				desired_lane = fast_lane
-				desired_speed = base_spd * 1.15
-		if not at_signal and float(agent["cur_speed"]) < 0.8 and desired_speed <= 0.1:
-			agent["stalled_time"] = float(agent["stalled_time"]) + delta
-			if float(agent["stalled_time"]) > 7.0 and is_highway:
-				agent["stalled_time"] = 0.0
-				desired_lane = (-5.25 if absf(cur_lane) < 3.5 else -base_lane_mag) if dir_sign > 0.0 else (5.25 if absf(cur_lane) < 3.5 else base_lane_mag)
-				desired_speed = 8.0
-		else:
-			agent["stalled_time"] = 0.0
-		agent["target_lane"] = desired_lane
-		agent["lane"] = move_toward(cur_lane, desired_lane, delta * 1.8)
-
-		var spd: float = move_toward(float(agent["cur_speed"]), desired_speed, delta * (9.5 if desired_speed < float(agent["cur_speed"]) else 4.2))
-		agent["cur_speed"] = spd
-
-		d = fmod(d + dir_sign * spd * delta + route_len, route_len)
+		var next_speed := move_toward(speed, desired_speed, delta * (BRAKE_DECEL if desired_speed < speed else ACCEL))
+		var step := minf(next_speed * delta, travel_limit)
+		next_speed = minf(next_speed, step / maxf(delta, 0.00001))
+		d = clampf(d + direction * step, END_BUFFER, route_len - END_BUFFER)
 		agent["dist"] = d
+		agent["lane"] = next_lane
+		agent["target_lane"] = desired_lane
+		agent["cur_speed"] = next_speed
 
-		var pt := _world.route.sample_baked(d, true)
-		var tan := _world.get_forward_at(d)
-		var side := Vector3(-tan.z, 0.0, tan.x).normalized()
-		var target_pos := pt + side * float(agent["lane"])
-
-		# Player proximity culling / background recycling without popping in view
-		var dist_to_player := target_pos.distance_to(player_pos)
-		var in_range := dist_to_player <= VISIBILITY_RADIUS or player_dist < 0.0
-		body.visible = in_range
-		body.collision_layer = 1 if in_range else 0
+		var target_pos := _position_at(d, next_lane)
+		var in_range := not has_player or target_pos.distance_to(player_pos) <= VISIBILITY_RADIUS
+		# Never activate collision bodies overlapping the player after a density change.
+		if not body.visible and has_player and target_pos.distance_to(player_pos) < length_m * 0.5 + 5.0:
+			in_range = false
 		if in_range:
 			body.global_position = target_pos
-			var look_dir := tan * dir_sign
+			var look_dir := _world.get_forward_at(d) * direction
 			if look_dir.length_squared() > 0.001:
 				body.global_basis = Basis.looking_at(look_dir, Vector3.UP)
+		_set_body_active(body, in_range)
+		_agent_head_mats[i].emission_energy_multiplier = 3.2 if night_on else 0.0
+		var braking := next_speed < speed - 0.015 or desired_speed < 0.2
+		_agent_tail_mats[i].emission_energy_multiplier = 4.5 if braking else (1.3 if night_on else 0.0)
 
 	# Advance lightweight urban sidewalk pedestrians
 	if _pedestrian_mm != null and not _pedestrians.is_empty():
@@ -376,25 +424,33 @@ func _physics_process(delta: float) -> void:
 			var ppos := ppt + pside * float(ped["lat"]) + Vector3.UP * 0.78
 			_pedestrian_mm.set_instance_transform(p_i, Transform3D(Basis.IDENTITY, ppos))
 
-func _lane_clear(self_idx: int, active_count: int, d: float, dir_sign: float, check_lane: float, route_len: float, player_dist: float, player_pos: Vector3) -> bool:
-	for j in range(active_count):
+func _side_at(d: float) -> Vector3:
+	var tangent := _world.get_forward_at(d)
+	return Vector3(-tangent.z, 0.0, tangent.x).normalized()
+
+func _position_at(d: float, lane: float) -> Vector3:
+	return _world.route.sample_baked(d, true) + _side_at(d) * lane
+
+func _braking_speed(gap: float) -> float:
+	return sqrt(2.0 * BRAKE_DECEL * maxf(gap, 0.0))
+
+func _following_speed(gap: float, leader_speed: float, own_speed: float) -> float:
+	# Smooth time-headway control with a physically bounded emergency envelope.
+	var headway_speed := maxf(0.0, leader_speed + (gap - own_speed * FOLLOW_SECONDS) / FOLLOW_SECONDS)
+	return minf(headway_speed, sqrt(leader_speed * leader_speed + 2.0 * BRAKE_DECEL * maxf(gap, 0.0)))
+
+func _lanes_overlap(from_lane: float, to_lane: float, other_lane: float, width: float, other_width: float) -> bool:
+	var nearest := clampf(other_lane, minf(from_lane, to_lane), maxf(from_lane, to_lane))
+	return absf(nearest - other_lane) < (width + other_width) * 0.5 + 0.25
+
+func _lane_clear(self_idx: int, snapshot: Array[Dictionary], reservations: Array[Dictionary], d: float, check_lane: float, width: float, player_dist: float, player_lane: float) -> bool:
+	for j in range(snapshot.size()):
 		if j == self_idx:
 			continue
-		var other := _agents[j]
-		if absf(float(other["lane"]) - check_lane) > 1.8:
-			continue
-		var gap := absf(_signed_along(float(other["dist"]) - d, route_len))
-		if gap < 26.0:
+		var other := snapshot[j]
+		if absf(float(other["dist"]) - d) < 32.0 and _lanes_overlap(check_lane, check_lane, float(other["lane"]), width, float(other["width"])):
 			return false
-	if player_dist >= 0.0 and absf(_signed_along(player_dist - d, route_len)) < 26.0:
-		var pt_p := _world.route.sample_baked(player_dist, true)
-		var tan_p := _world.get_forward_at(player_dist)
-		var side_p := Vector3(-tan_p.z, 0.0, tan_p.x).normalized()
-		if absf((player_pos - pt_p).dot(side_p) - check_lane) < 2.4:
+	for reservation in reservations:
+		if int(reservation["i"]) != self_idx and absf(float(reservation["d"]) - d) < 32.0 and _lanes_overlap(check_lane, check_lane, float(reservation["lane"]), width, float(reservation["width"])):
 			return false
-	return true
-
-func _signed_along(diff: float, total: float) -> float:
-	var h := total * 0.5
-	var v := fposmod(diff + h, total) - h
-	return v
+	return player_dist < 0.0 or absf(player_dist - d) >= 32.0 or not _lanes_overlap(check_lane, check_lane, player_lane, width, 2.2)
