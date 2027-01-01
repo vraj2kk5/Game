@@ -22,11 +22,16 @@ const END_BUFFER := 8.0
 const HIGHWAY_START := 1320.0
 const HIGHWAY_END := 2680.0
 const MERGE_DISTANCE := 100.0
+const DISTRICT_VISIBILITY_RADIUS := 420.0
+const DISTRICT_SCAN_STEP := 16.0
+const DISTRICT_ROAD_NAMES := ["WesternCityLoop", "IndustrialCargoLoop", "VillageCountrysideRing", "CoastalOuterBypass", "CityCommercialDistrictLoop", "ExpresswayServiceBypass"]
 
 var _world: WorldBuilder
 var _player: Node3D
 var _density := 0.70
 var _agents: Array[Dictionary] = []
+var _district_agents: Array[Dictionary] = []
+var _district_corridors: Array[Dictionary] = []
 var _pedestrians: Array[Dictionary] = []
 var _pedestrian_mm: MultiMesh = null
 var _signal_time := 0.0
@@ -41,6 +46,7 @@ func setup(world_builder: WorldBuilder, player_vehicle: Node3D) -> void:
 	if _agents.is_empty():
 		_build_traffic_signals()
 		_spawn_pool(POOL_SIZE)
+		_spawn_district_pool()
 		_spawn_urban_pedestrians()
 
 func _spawn_urban_pedestrians() -> void:
@@ -83,6 +89,9 @@ func set_density(density: float) -> void:
 	for i in range(_agents.size()):
 		if i >= int(round(_agents.size() * _density)):
 			_set_body_active(_agents[i]["body"], false)
+	for i in range(_district_agents.size()):
+		if i >= int(round(_district_agents.size() * _density)):
+			_set_body_active(_district_agents[i]["body"], false)
 
 func _set_body_active(body: AnimatableBody3D, enabled: bool) -> void:
 	body.visible = enabled
@@ -174,53 +183,11 @@ func _spawn_pool(pool_size: int) -> void:
 	var start_d := route_len * 0.5
 	for i in range(pool_size):
 		var preset: Dictionary = VEHICLE_PRESETS[i % VEHICLE_PRESETS.size()]
-		var scene := load(String(preset["scene"])) as PackedScene
-		var body := AnimatableBody3D.new()
-		body.sync_to_physics = false
-		body.name = "Traffic_%s_%d" % [preset["name"], i]
-		_set_body_active(body, false)
-
+		var model := _create_traffic_body(preset, "Traffic_%s_%d" % [preset["name"], i])
+		var body := model["body"] as AnimatableBody3D
 		var sz: Vector3 = preset["size"]
-		var col := CollisionShape3D.new()
-		var hull := BoxShape3D.new()
-		hull.size = Vector3(sz.x * 0.92, sz.y * 0.78, sz.z * 0.92)
-		col.shape = hull
-		col.position = Vector3(0.0, sz.y * 0.45, 0.0)
-		body.add_child(col)
-
-		if scene != null:
-			var model_node := scene.instantiate()
-			_clean_traffic_model(model_node, String(preset["prefix"]), preset["paint"])
-			body.add_child(model_node)
-		# Night headlight & taillight emissive lamp pods (minimal draw impact)
-		var hl_mat := StandardMaterial3D.new()
-		hl_mat.albedo_color = Color(0.95, 0.96, 1.0)
-		hl_mat.emission_enabled = true
-		hl_mat.emission = Color(1.0, 0.96, 0.86)
-		hl_mat.emission_energy_multiplier = 0.0
-		_agent_head_mats.append(hl_mat)
-		var tl_mat := StandardMaterial3D.new()
-		tl_mat.albedo_color = Color(0.85, 0.08, 0.05)
-		tl_mat.emission_enabled = true
-		tl_mat.emission = Color(1.0, 0.12, 0.04)
-		tl_mat.emission_energy_multiplier = 0.0
-		_agent_tail_mats.append(tl_mat)
-		for sx in [-sz.x * 0.34, sz.x * 0.34]:
-			var hpod := MeshInstance3D.new()
-			var hm := BoxMesh.new()
-			hm.size = Vector3(0.18, 0.10, 0.05)
-			hm.material = hl_mat
-			hpod.mesh = hm
-			hpod.position = Vector3(sx, sz.y * 0.38, -sz.z * 0.49)
-			body.add_child(hpod)
-			var tpod := MeshInstance3D.new()
-			var tm := BoxMesh.new()
-			tm.size = Vector3(0.20, 0.10, 0.05)
-			tm.material = tl_mat
-			tpod.mesh = tm
-			tpod.position = Vector3(sx, sz.y * 0.42, sz.z * 0.49)
-			body.add_child(tpod)
-		add_child(body)
+		_agent_head_mats.append(model["head"])
+		_agent_tail_mats.append(model["tail"])
 
 		var dir_sign := 1.0 if (i % 2 == 0) else -1.0
 		# Place initial vehicles spaced realistically along the route around and beyond spawn
@@ -243,6 +210,202 @@ func _spawn_pool(pool_size: int) -> void:
 			"preset": String(preset["name"]),
 		})
 	set_density(_density)
+
+func _create_traffic_body(preset: Dictionary, node_name: String) -> Dictionary:
+	var scene := load(String(preset["scene"])) as PackedScene
+	var body := AnimatableBody3D.new()
+	body.sync_to_physics = false
+	body.name = node_name
+	_set_body_active(body, false)
+
+	var sz: Vector3 = preset["size"]
+	var col := CollisionShape3D.new()
+	var hull := BoxShape3D.new()
+	hull.size = Vector3(sz.x * 0.92, sz.y * 0.78, sz.z * 0.92)
+	col.shape = hull
+	col.position = Vector3(0.0, sz.y * 0.45, 0.0)
+	body.add_child(col)
+
+	if scene != null:
+		var model_node := scene.instantiate()
+		_clean_traffic_model(model_node, String(preset["prefix"]), preset["paint"])
+		body.add_child(model_node)
+	# Night headlight & taillight emissive lamp pods (minimal draw impact)
+	var hl_mat := StandardMaterial3D.new()
+	hl_mat.albedo_color = Color(0.95, 0.96, 1.0)
+	hl_mat.emission_enabled = true
+	hl_mat.emission = Color(1.0, 0.96, 0.86)
+	hl_mat.emission_energy_multiplier = 0.0
+	var tl_mat := StandardMaterial3D.new()
+	tl_mat.albedo_color = Color(0.85, 0.08, 0.05)
+	tl_mat.emission_enabled = true
+	tl_mat.emission = Color(1.0, 0.12, 0.04)
+	tl_mat.emission_energy_multiplier = 0.0
+	for sx in [-sz.x * 0.34, sz.x * 0.34]:
+		var hpod := MeshInstance3D.new()
+		var hm := BoxMesh.new()
+		hm.size = Vector3(0.18, 0.10, 0.05)
+		hm.material = hl_mat
+		hpod.mesh = hm
+		hpod.position = Vector3(sx, sz.y * 0.38, -sz.z * 0.49)
+		body.add_child(hpod)
+		var tpod := MeshInstance3D.new()
+		var tm := BoxMesh.new()
+		tm.size = Vector3(0.20, 0.10, 0.05)
+		tm.material = tl_mat
+		tpod.mesh = tm
+		tpod.position = Vector3(sx, sz.y * 0.42, sz.z * 0.49)
+		body.add_child(tpod)
+	add_child(body)
+	return {"body": body, "head": hl_mat, "tail": tl_mat}
+
+# District traffic uses separate, bounded road corridors rather than forcing
+# vehicles across unmodeled crossings. Choose a long conflict-free stretch
+# away from main-road junctions, intersections and service access mouths.
+func _find_district_corridor(curve: Curve3D) -> Vector2:
+	var length := curve.get_baked_length()
+	var start := 52.0
+	var best := Vector2.ZERO
+	var current_start := -1.0
+	var d := start
+	while d <= length - 52.0:
+		var p := curve.sample_baked(d, true)
+		var clear := _world._road_clearance(p, curve) > 18.0
+		if clear and current_start < 0.0:
+			current_start = d
+		if not clear and current_start >= 0.0:
+			if d - DISTRICT_SCAN_STEP - current_start > best.y - best.x:
+				best = Vector2(current_start, d - DISTRICT_SCAN_STEP)
+			current_start = -1.0
+		d += DISTRICT_SCAN_STEP
+	if current_start >= 0.0 and d - DISTRICT_SCAN_STEP - current_start > best.y - best.x:
+		best = Vector2(current_start, d - DISTRICT_SCAN_STEP)
+	# Additional clearance from every sampled conflict boundary.
+	if best.y - best.x < 330.0:
+		return Vector2.ZERO
+	return Vector2(best.x + 24.0, best.y - 24.0)
+
+func _spawn_district_pool() -> void:
+	for name: String in DISTRICT_ROAD_NAMES:
+		for ex in _world.expansion_routes:
+			if ex["name"] != name:
+				continue
+			var c := ex["curve"] as Curve3D
+			var interval := _find_district_corridor(c)
+			if interval.y > interval.x:
+				_district_corridors.append({"name": name, "curve": c, "start": interval.x, "end": interval.y})
+			break
+	# One car per district is activated before any district gets its second.
+	for pass_index in range(2):
+		for i in range(_district_corridors.size()):
+			var road := _district_corridors[i]
+			var preset: Dictionary = VEHICLE_PRESETS[(i + pass_index * 3) % VEHICLE_PRESETS.size()]
+			var model := _create_traffic_body(preset, "District_%s_%d" % [road["name"], pass_index])
+			var direction := 1.0 if pass_index == 0 else -1.0
+			var size: Vector3 = preset["size"]
+			var base_speed := minf(float(preset["speed"]), 12.0)
+			_district_agents.append({"body": model["body"], "head": model["head"], "tail": model["tail"], "road": i,
+				"dist": lerpf(float(road["start"]), float(road["end"]), 0.32 if direction > 0.0 else 0.68),
+				"dir": direction, "lane": -direction * 1.9, "length": size.z, "width": size.x,
+				"cur_speed": base_speed, "base_speed": base_speed})
+	set_density(_density)
+
+func _district_side(c: Curve3D, station: float) -> Vector3:
+	var tangent := _world._curve_tangent(c, station)
+	return Vector3(-tangent.z, 0, tangent.x).normalized()
+
+func _district_position(c: Curve3D, station: float, lane: float) -> Vector3:
+	return c.sample_baked(station, true) + _district_side(c, station) * lane
+
+func _update_district_traffic(delta: float, has_player: bool, player_pos: Vector3, night_on: bool) -> void:
+	var active_count := int(round(_district_agents.size() * _density))
+	var snapshot: Array[Dictionary] = []
+	for i in range(active_count):
+		snapshot.append(_district_agents[i].duplicate())
+	var projections: Array[Dictionary] = []
+	for road in _district_corridors:
+		var c := road["curve"] as Curve3D
+		var player_d := c.get_closest_offset(player_pos) if has_player else -1.0
+		var player_lane := 0.0
+		if player_d >= 0.0:
+			var center := c.sample_baked(player_d, true)
+			player_lane = (player_pos - center).dot(_district_side(c, player_d))
+			if absf(player_pos.y - center.y) > 3.0 or absf(player_lane) > 5.0 or center.distance_to(player_pos) > 8.0:
+				player_d = -1.0
+		projections.append({"d": player_d, "lane": player_lane})
+	for i in range(_district_agents.size()):
+		var agent := _district_agents[i]
+		var body := agent["body"] as AnimatableBody3D
+		if i >= active_count:
+			_set_body_active(body, false)
+			continue
+		var road_index := int(agent["road"])
+		var road := _district_corridors[road_index]
+		var c := road["curve"] as Curve3D
+		var direction := float(agent["dir"])
+		var lane := float(agent["lane"])
+		var d := float(agent["dist"])
+		var speed := float(agent["cur_speed"])
+		var length := float(agent["length"])
+		var goal := float(road["end"]) if direction > 0.0 else float(road["start"])
+		var entry := float(road["start"]) if direction > 0.0 else float(road["end"])
+		var travel_limit := maxf((goal - d) * direction, 0.0)
+		if travel_limit < 0.10 and speed < 0.2:
+			var old_pos := _district_position(c, d, lane)
+			var entry_pos := _district_position(c, entry, lane)
+			var entry_clear := true
+			for j in range(active_count):
+				if i != j and int(_district_agents[j]["road"]) == road_index and absf(float(_district_agents[j]["dist"]) - entry) < 24.0 and _lanes_overlap(lane, lane, float(_district_agents[j]["lane"]), float(agent["width"]), float(_district_agents[j]["width"])):
+					entry_clear = false
+			if entry_clear and (not has_player or (old_pos.distance_to(player_pos) > DISTRICT_VISIBILITY_RADIUS and entry_pos.distance_to(player_pos) > DISTRICT_VISIBILITY_RADIUS)):
+				d = entry
+				speed = 0.0
+				travel_limit = absf(goal - entry)
+		var desired := minf(float(agent["base_speed"]), _braking_speed(travel_limit))
+		# Limit speed on tight hairpins using the change in road direction.
+		var bend := _world._curve_tangent(c, d).angle_to(_world._curve_tangent(c, clampf(d + direction * 12.0, 0.0, c.get_baked_length())))
+		desired = minf(desired, lerpf(12.0, 5.0, clampf(bend / 0.65, 0.0, 1.0)))
+		for j in range(snapshot.size()):
+			if i == j:
+				continue
+			var other := snapshot[j]
+			if int(other["road"]) != road_index or not _lanes_overlap(lane, lane, float(other["lane"]), float(agent["width"]), float(other["width"])):
+				continue
+			var ahead := (float(other["dist"]) - d) * direction
+			if ahead > 0.0:
+				var gap := maxf(ahead - (length + float(other["length"])) * 0.5 - STANDSTILL_GAP, 0.0)
+				var leader_speed := float(other["cur_speed"]) if float(other["dir"]) == direction else 0.0
+				desired = minf(desired, _following_speed(gap, leader_speed, speed))
+				travel_limit = minf(travel_limit, gap)
+		var projection := projections[road_index]
+		var p_d := float(projection["d"])
+		if p_d >= 0.0 and _lanes_overlap(lane, lane, float(projection["lane"]), float(agent["width"]), 2.2):
+			var ahead := (p_d - d) * direction
+			if ahead > 0.0:
+				var gap := maxf(ahead - length * 0.5 - 2.6 - STANDSTILL_GAP, 0.0)
+				var leader_speed := 0.0
+				if _player is RigidBody3D:
+					leader_speed = maxf((_player as RigidBody3D).linear_velocity.dot(_world._curve_tangent(c, p_d) * direction), 0.0)
+				desired = minf(desired, _following_speed(gap, leader_speed, speed))
+				travel_limit = minf(travel_limit, gap)
+		var next_speed := move_toward(speed, desired, delta * (BRAKE_DECEL if desired < speed else ACCEL))
+		var step := minf(next_speed * delta, travel_limit)
+		next_speed = minf(next_speed, step / maxf(delta, 0.00001))
+		d = clampf(d + direction * step, float(road["start"]), float(road["end"]))
+		agent["dist"] = d
+		agent["cur_speed"] = next_speed
+		var pos := _district_position(c, d, lane)
+		var visible_now := not has_player or pos.distance_to(player_pos) <= DISTRICT_VISIBILITY_RADIUS
+		if not body.visible and has_player and pos.distance_to(player_pos) < length * 0.5 + 5.0:
+			visible_now = false
+		if visible_now:
+			body.global_position = pos
+			body.global_basis = Basis.looking_at(_world._curve_tangent(c, d) * direction, Vector3.UP)
+		_set_body_active(body, visible_now)
+		var head := agent["head"] as StandardMaterial3D
+		var tail := agent["tail"] as StandardMaterial3D
+		head.emission_energy_multiplier = 3.2 if night_on else 0.0
+		tail.emission_energy_multiplier = 4.5 if next_speed < speed - 0.015 or desired < 0.2 else (1.3 if night_on else 0.0)
 
 func _clean_traffic_model(root_node: Node, prefix: String, paint_tint: Color) -> void:
 	# Hide high-index LOD duplicates (.L1/.L2/.L3) so full exterior car glTFs render crisply without overlapping shells
@@ -410,6 +573,8 @@ func _physics_process(delta: float) -> void:
 		var braking := next_speed < speed - 0.015 or desired_speed < 0.2
 		_agent_tail_mats[i].emission_energy_multiplier = 4.5 if braking else (1.3 if night_on else 0.0)
 
+	_update_district_traffic(delta, has_player, player_pos, night_on)
+
 	# Advance lightweight urban sidewalk pedestrians
 	if _pedestrian_mm != null and not _pedestrians.is_empty():
 		for p_i in range(_pedestrians.size()):
@@ -435,6 +600,9 @@ func _braking_speed(gap: float) -> float:
 	return sqrt(2.0 * BRAKE_DECEL * maxf(gap, 0.0))
 
 func _following_speed(gap: float, leader_speed: float, own_speed: float) -> float:
+	# Stop cleanly instead of endlessly creeping toward a stationary bumper.
+	if leader_speed < 0.15 and gap < 0.75:
+		return 0.0
 	# Smooth time-headway control with a physically bounded emergency envelope.
 	var headway_speed := maxf(0.0, leader_speed + (gap - own_speed * FOLLOW_SECONDS) / FOLLOW_SECONDS)
 	return minf(headway_speed, sqrt(leader_speed * leader_speed + 2.0 * BRAKE_DECEL * maxf(gap, 0.0)))

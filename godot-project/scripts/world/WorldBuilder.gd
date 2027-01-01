@@ -51,6 +51,7 @@ func build() -> void:
 	_prepare_auxiliary_curves()
 	_prepare_expansion_curves()
 	_prepare_parking_access()
+	_prepare_service_access()
 	_cache_corridor_samples()
 	_build_terrain()
 	_build_road()
@@ -456,6 +457,126 @@ func _prepare_parking_access() -> void:
 		if not selected.is_empty():
 			access.append(selected)
 	expansion_routes.append_array(access)
+
+# Service sites use genuine connected roads. Put all three along the service
+# bypass, away from the tunnel, median and main expressway lanes.
+func _prepare_service_access() -> void:
+	var parent_curve: Curve3D
+	for ex in expansion_routes:
+		if ex["name"] == "ExpresswayServiceBypass":
+			parent_curve = ex["curve"] as Curve3D
+			break
+	if parent_curve == null:
+		return
+	var specs := [
+		{"name": "GarageAccess", "type": "garage", "label": "Highway Service Center", "fraction": 0.20},
+		{"name": "FuelAccess", "type": "fuel", "label": "Indian Petrol Station", "fraction": 0.50},
+		{"name": "ChargingAccess", "type": "ev", "label": "EV Fast-Charge Hub", "fraction": 0.80},
+	]
+	for spec in specs:
+		var selected: Dictionary = {}
+		for offset: float in [0.0, -0.04, 0.04, -0.08, 0.08, -0.12, 0.12]:
+			var station := parent_curve.get_baked_length() * (float(spec["fraction"]) + offset)
+			var start := parent_curve.sample_baked(station, true)
+			var tangent := _curve_tangent(parent_curve, station)
+			tangent.y = 0.0
+			tangent = tangent.normalized()
+			var side := Vector3(-tangent.z, 0.0, tangent.x)
+			for sign_value: float in [-1.0, 1.0]:
+				var outward := side * sign_value
+				var end := start + outward * 74.0
+				end.y = _terrain_height(end.x, end.z) + ROAD_TERRAIN_CLEARANCE
+				if absf(end.y - start.y) > 5.0:
+					continue
+				# Verify the full corridor, apron and model foundation footprint.
+				var clear := true
+				for distance: float in [12.0, 24.0, 38.0, 52.0, 66.0, 78.0, 90.0, 102.0]:
+					var half_width := 8.0 if distance < 70.0 else 14.0
+					for across: float in [-half_width, 0.0, half_width]:
+						var probe := start + outward * distance + tangent * across
+						probe.y = lerpf(start.y, end.y, clampf(distance / 38.0, 0.0, 1.0))
+						if _road_clearance(probe, parent_curve) < 13.0 or (distance >= 24.0 and _horizontal_curve_clearance(probe, parent_curve) < 13.0) or not _outside_service_sites(probe, 10.0):
+							clear = false
+				if not clear:
+					continue
+				var middle := start + outward * 38.0
+				middle.y = end.y
+				var spur := Curve3D.new()
+				spur.bake_interval = 1.0
+				spur.add_point(start, Vector3.ZERO, outward * 12.0)
+				spur.add_point(middle, -outward * 12.0, outward * 11.0)
+				spur.add_point(end, -outward * 11.0)
+				var model_pos := end + outward * 15.0
+				selected = {"name": spec["name"], "curve": spur, "service": spec["type"], "label": spec["label"], "model_pos": model_pos, "model_forward": -outward}
+				break
+			if not selected.is_empty():
+				break
+		if not selected.is_empty():
+			expansion_routes.append(selected)
+		else:
+			push_warning("No safe service access site found for " + String(spec["label"]))
+
+func _service_site(kind: String) -> Dictionary:
+	for ex in expansion_routes:
+		if ex.get("service", "") == kind:
+			return ex
+	return {}
+
+func _outside_service_sites(pos: Vector3, margin: float = 0.0) -> bool:
+	for ex in expansion_routes:
+		if not ex.has("service"):
+			continue
+		var center: Vector3 = ex["model_pos"]
+		if Vector2(pos.x - center.x, pos.z - center.z).length() < 19.0 + margin:
+			return false
+	return true
+
+# A separate model foundation keeps station art above the terrain and out of
+# the service bay. It is a static, collidable concrete block.
+func _build_service_foundation(parent: Node3D, site: Dictionary, footprint: Vector2, height: float) -> Node3D:
+	var center: Vector3 = site["model_pos"]
+	var forward: Vector3 = site["model_forward"]
+	var base := Node3D.new()
+	base.name = String(site["name"]) + "_Facility"
+	base.position = center + Vector3.UP * 0.025
+	base.basis = Basis.looking_at(forward, Vector3.UP)
+	parent.add_child(base)
+	var depth := 2.0
+	for x: float in [-footprint.x * 0.5, footprint.x * 0.5]:
+		for z: float in [-footprint.y * 0.5, footprint.y * 0.5]:
+			var p := base.transform * Vector3(x, 0, z)
+			depth = maxf(depth, center.y - _terrain_surface_height(p.x, p.z) + 1.0)
+	var concrete := StandardMaterial3D.new()
+	concrete.albedo_color = Color(0.44, 0.45, 0.46)
+	concrete.roughness = 0.94
+	var slab := StaticBody3D.new()
+	slab.name = "Foundation"
+	var mesh := BoxMesh.new()
+	mesh.size = Vector3(footprint.x + 2.0, depth, footprint.y + 2.0)
+	mesh.material = concrete
+	var surface := MeshInstance3D.new()
+	surface.mesh = mesh
+	slab.add_child(surface)
+	var slab_shape := CollisionShape3D.new()
+	var slab_box := BoxShape3D.new()
+	slab_box.size = mesh.size
+	slab_shape.shape = slab_box
+	slab.add_child(slab_shape)
+	slab.position.y = -depth * 0.5
+	base.add_child(slab)
+	# Facility is deliberately outside the parking surface. Approximate solid
+	# footprint prevents driving through the model (canopy interiors not modeled).
+	var obstacle := StaticBody3D.new()
+	obstacle.name = "FacilityCollision"
+	var shape := CollisionShape3D.new()
+	var hull := BoxShape3D.new()
+	hull.size = Vector3(footprint.x, height, footprint.y)
+	shape.shape = hull
+	shape.position.y = height * 0.5
+	obstacle.add_child(shape)
+	base.add_child(obstacle)
+	_register_stream_node(base, center)
+	return base
 
 func _horizontal_curve_clearance(point: Vector3, curve: Curve3D) -> float:
 	var near := curve.get_closest_point(point)
@@ -907,17 +1028,25 @@ func _build_expansion_roads() -> void:
 		pnode.curve = c
 		road_root.add_child(pnode)
 		var rlen := c.get_baked_length()
-		var shoulder_end := rlen - 26.0 if ex.get("parking", false) else rlen
+		var service := String(ex.get("service", ""))
+		var is_apron: bool = bool(ex.get("parking", false)) or not service.is_empty()
+		var pad_length := 32.0 if not service.is_empty() else 26.0
+		var shoulder_end := rlen - pad_length if is_apron else rlen
 		_add_road_surface(road_root, -ROAD_HALF_WIDTH, ROAD_HALF_WIDTH, _asphalt_material(), nm + "_Road", true)
 		_add_road_surface(road_root, -(ROAD_HALF_WIDTH + SHOULDER_WIDTH), -ROAD_HALF_WIDTH, _shoulder_material(), nm + "_ShoulderL", true, 0.0, shoulder_end)
 		_add_road_surface(road_root, ROAD_HALF_WIDTH, ROAD_HALF_WIDTH + SHOULDER_WIDTH, _shoulder_material(), nm + "_ShoulderR", true, 0.0, shoulder_end)
-		if ex.get("parking", false):
-			var pad_start := rlen - 26.0
-			_add_road_surface(road_root, -6.3, -ROAD_HALF_WIDTH, _asphalt_material(), nm + "_ParkingL", true, pad_start, rlen)
-			_add_road_surface(road_root, ROAD_HALF_WIDTH, 6.3, _asphalt_material(), nm + "_ParkingR", true, pad_start, rlen)
+		if is_apron:
+			var pad_start := rlen - pad_length
+			var pad_width := 8.0 if not service.is_empty() else 6.3
+			_add_road_surface(road_root, -pad_width, -ROAD_HALF_WIDTH, _asphalt_material(), nm + "_ParkingL", true, pad_start, rlen)
+			_add_road_surface(road_root, ROAD_HALF_WIDTH, pad_width, _asphalt_material(), nm + "_ParkingR", true, pad_start, rlen)
 			for lane: float in [-5.8, -2.9, 2.9, 5.8]:
 				_add_road_line(road_root, lane, 0.06, Color(0.93, 0.92, 0.85), 0.0, 12.0, nm + "_BayLine", rlen - 20.0)
-			pois.append({"name": ex["label"], "type": "parking", "position": c.sample_baked(rlen - 10.0, true)})
+			if service.is_empty():
+				pois.append({"name": ex["label"], "type": "parking", "position": c.sample_baked(rlen - 10.0, true)})
+			else:
+				# Interaction radius is confined to the marked service apron.
+				pois.append({"name": ex["label"], "type": service, "position": c.sample_baked(rlen - 14.0, true), "service_radius": 7.0})
 		else:
 			# Leave clear approach markings where the loop merges onto the main road.
 			var marked_length := maxf(rlen - 40.0, 0.0)
@@ -961,6 +1090,8 @@ func _build_settlement() -> void:
 		for side_sign: float in [-1.0, 1.0]:
 			var lateral := 20.0 + float((building_index % 3) * 8)
 			var position := point + side * side_sign * lateral
+			if _road_clearance(position) < 14.0 or not _outside_service_sites(position, 7.0):
+				continue
 			var scene := scenes[building_index % scenes.size()]
 			var building := scene.instantiate()
 			building.name = "SettlementBuilding_%d" % building_index
@@ -996,32 +1127,33 @@ func _build_world_districts() -> void:
 		var rpt := _side_road_point(route, station, 180.0)
 		pois.append({"name": ("South Connector Junction" if station < 2000.0 else "North Connector Junction"), "type": "junction", "position": rpt})
 
-	# 2. Highway Service Center Garage & Parking Apron at station 1310m (west shoulder)
-	var srv_pos := route.sample_baked(1310.0, true)
-	var srv_tan := _route_tangent(1310.0)
-	var srv_side := Vector3(-srv_tan.z, 0.0, srv_tan.x).normalized()
-	var srv_loc := srv_pos - srv_side * 16.5
-	srv_loc.y = _graded_terrain_height(srv_loc.x, srv_loc.z)
-	var garage_node := Node3D.new()
-	garage_node.name = "HighwayServiceGarage"
-	garage_node.position = srv_loc
-	garage_node.basis = Basis.looking_at(srv_tan, Vector3.UP)
-	var gbay := MeshInstance3D.new()
-	var gbox := BoxMesh.new()
-	gbox.size = Vector3(11.0, 4.8, 15.0)
-	var gmat := StandardMaterial3D.new()
-	gmat.albedo_color = Color(0.16, 0.34, 0.56)
-	gmat.roughness = 0.52
-	gbox.material = gmat
-	gbay.mesh = gbox
-	gbay.position = Vector3(0.0, 2.4, 0.0)
-	garage_node.add_child(gbay)
-	district_root.add_child(garage_node)
-	_register_stream_node(garage_node, srv_loc)
+	var garage_site := _service_site("garage")
+	if not garage_site.is_empty():
+		var garage_node := _build_service_foundation(district_root, garage_site, Vector2(11.0, 15.0), 4.8)
+		garage_node.name = "HighwayServiceGarage"
+		var gbay := MeshInstance3D.new()
+		var gbox := BoxMesh.new()
+		gbox.size = Vector3(11.0, 4.8, 15.0)
+		var gmat := StandardMaterial3D.new()
+		gmat.albedo_color = Color(0.16, 0.34, 0.56)
+		gmat.roughness = 0.52
+		gbay.mesh = gbox
+		gbay.position = Vector3(0.0, 2.4, 0.0)
+		garage_node.add_child(gbay)
+		var sign := Label3D.new()
+		sign.text = "SERVICE & REPAIR"
+		sign.font_size = 72
+		sign.pixel_size = 0.009
+		sign.position = Vector3(0, 3.8, -7.55)
+		sign.rotation.y = PI
+		garage_node.add_child(sign)
 
 	# Readable physical road signs and region-specific vegetation.
 	for ex in expansion_routes:
 		var c := ex["curve"] as Curve3D
+		if ex.has("service"):
+			_add_district_sign(district_root, c, c.get_baked_length() - 34.0, String(ex["label"]), 1.0)
+			continue
 		if ex.get("parking", false):
 			_add_district_sign(district_root, c, c.get_baked_length() - 22.0, ("City Parking" if "City" in String(ex["name"]) else "Cargo Parking"), 1.0)
 			continue
@@ -1096,55 +1228,27 @@ func _build_indian_landmarks() -> void:
 	landmarks.name = "IndianLandmarks"
 	add_child(landmarks)
 
-	# 1. Detailed Blender Petrol Station ahead of spawn
-	var pump_scene := load("res://assets/environment/generated/indian_petrol_station.glb") as PackedScene
-	if pump_scene != null:
-		var pump_dist := route.get_baked_length() * 0.5 + 88.0
-		var p_pos := route.sample_baked(pump_dist, true)
-		var p_tan := _route_tangent(pump_dist)
-		var p_side := Vector3(-p_tan.z, 0.0, p_tan.x).normalized()
-		var pump := pump_scene.instantiate()
-		pump.name = "IndianPetrolPump"
-		var loc := p_pos - p_side * 19.0
-		loc.y = _graded_terrain_height(loc.x, loc.z)
-		pump.position = loc
-		pump.basis = Basis.looking_at(p_tan, Vector3.UP)
-		landmarks.add_child(pump)
-		pois.append({"name": "Indian Petrol Station", "type": "fuel", "position": loc})
-
-		var pump_light := OmniLight3D.new()
-		pump_light.light_color = Color(1.0, 0.94, 0.85)
-		pump_light.light_energy = 2.4
-		pump_light.omni_range = 24.0
-		pump_light.position = loc + Vector3.UP * 4.5
-		pump_light.visible = false
-		landmarks.add_child(pump_light)
-		_night_lights.append(pump_light)
-
-	# 2. Detailed Blender EV Supercharger Hub
-	var ev_scene := load("res://assets/environment/generated/indian_ev_hub.glb") as PackedScene
-	if ev_scene != null:
-		var ev_dist := route.get_baked_length() * 0.5 + 225.0
-		var e_pos := route.sample_baked(ev_dist, true)
-		var e_tan := _route_tangent(ev_dist)
-		var e_side := Vector3(-e_tan.z, 0.0, e_tan.x).normalized()
-		var ev_hub := ev_scene.instantiate()
-		ev_hub.name = "EVChargingStation"
-		var eloc := e_pos - e_side * 17.5
-		eloc.y = _graded_terrain_height(eloc.x, eloc.z)
-		ev_hub.position = eloc
-		ev_hub.basis = Basis.looking_at(e_tan, Vector3.UP)
-		landmarks.add_child(ev_hub)
-		pois.append({"name": "EV Fast-Charge Hub", "type": "ev", "position": eloc})
-
-		var ev_light := OmniLight3D.new()
-		ev_light.light_color = Color(0.55, 1.0, 0.88)
-		ev_light.light_energy = 1.8
-		ev_light.omni_range = 20.0
-		ev_light.position = eloc + Vector3.UP * 3.8
-		ev_light.visible = false
-		landmarks.add_child(ev_light)
-		_night_lights.append(ev_light)
+	# Station art is placed beyond the paved interaction area.
+	for spec in [
+		{"kind": "fuel", "asset": "res://assets/environment/generated/indian_petrol_station.glb", "name": "IndianPetrolPump", "footprint": Vector2(20, 22), "height": 6.2, "light": Color(1.0, 0.94, 0.85)},
+		{"kind": "ev", "asset": "res://assets/environment/generated/indian_ev_hub.glb", "name": "EVChargingStation", "footprint": Vector2(11, 15), "height": 5.0, "light": Color(0.55, 1.0, 0.88)},
+	]:
+		var site := _service_site(String(spec["kind"]))
+		if site.is_empty():
+			continue
+		var facility := _build_service_foundation(landmarks, site, spec["footprint"], float(spec["height"]))
+		facility.name = String(spec["name"])
+		var scene := load(String(spec["asset"])) as PackedScene
+		if scene != null:
+			facility.add_child(scene.instantiate())
+		var light := OmniLight3D.new()
+		light.light_color = spec["light"]
+		light.light_energy = 2.2
+		light.omni_range = 24.0
+		light.position = site["model_pos"] + Vector3.UP * 4.5
+		light.visible = false
+		landmarks.add_child(light)
+		_night_lights.append(light)
 
 	# 3. Overhead Indian Expressway Gantries (including one prominently ahead of spawn)
 	var gantry_scene := load("res://assets/environment/generated/indian_highway_gantry.glb") as PackedScene
@@ -1159,7 +1263,6 @@ func _build_indian_landmarks() -> void:
 			landmarks.add_child(gantry)
 
 	# 3b. Register major navigation & service POIs across world
-	pois.append({"name": "Highway Service Center", "type": "garage", "position": route.sample_baked(1310.0, true)})
 	pois.append({"name": "Southern Village Plaza", "type": "village", "position": route.sample_baked(840.0, true)})
 	pois.append({"name": "Northern City Terminal", "type": "city", "position": route.sample_baked(3080.0, true)})
 
@@ -1260,19 +1363,25 @@ func _build_roadside_foliage() -> void:
 			var pos := pt + side * offset
 			pos.y = _terrain_surface_height(pos.x, pos.z) - 0.15
 			var sc := rng.randf_range(0.92, 1.55)
-			canopy_xforms.append(Transform3D(Basis(Vector3.UP, rng.randf_range(0.0, TAU)).scaled(Vector3.ONE * sc), pos))
+			var canopy_transform := Transform3D(Basis(Vector3.UP, rng.randf_range(0.0, TAU)).scaled(Vector3.ONE * sc), pos)
+			if _road_clearance(pos) > 10.0 and _outside_service_sites(pos, 6.0):
+				canopy_xforms.append(canopy_transform)
 
 			# Second row deeper trees
 			if rng.randf() < 0.72:
 				var deep_pos := pt + side * (float(s) * (base_lat + rng.randf_range(34.0, 75.0)))
 				deep_pos.y = _terrain_surface_height(deep_pos.x, deep_pos.z) - 0.2
-				canopy_xforms.append(Transform3D(Basis(Vector3.UP, rng.randf_range(0.0, TAU)).scaled(Vector3.ONE * rng.randf_range(1.0, 1.8)), deep_pos))
+				var deep_transform := Transform3D(Basis(Vector3.UP, rng.randf_range(0.0, TAU)).scaled(Vector3.ONE * rng.randf_range(1.0, 1.8)), deep_pos)
+				if _road_clearance(deep_pos) > 10.0 and _outside_service_sites(deep_pos, 6.0):
+					canopy_xforms.append(deep_transform)
 
 			# Grass tufts near road embankment
 			for _g in range(2):
 				var g_pos := pt + side * (float(s) * (base_lat + rng.randf_range(0.6, 8.5))) + tan * rng.randf_range(-8.0, 8.0)
 				g_pos.y = _terrain_surface_height(g_pos.x, g_pos.z) - 0.05
-				grass_xforms.append(Transform3D(Basis(Vector3.UP, rng.randf_range(0.0, TAU)).scaled(Vector3.ONE * rng.randf_range(0.85, 1.5)), g_pos))
+				var grass_transform := Transform3D(Basis(Vector3.UP, rng.randf_range(0.0, TAU)).scaled(Vector3.ONE * rng.randf_range(0.85, 1.5)), g_pos)
+				if _road_clearance(g_pos) > 7.5 and _outside_service_sites(g_pos, 2.0):
+					grass_xforms.append(grass_transform)
 
 		# Highway median & urban avenue palms
 		if palm_mesh != null and int(d) % 36 == 0:
@@ -1293,7 +1402,7 @@ func _build_expansion_foliage(canopy: Mesh, palm: Mesh, grass: Mesh) -> void:
 	var rng := RandomNumberGenerator.new()
 	rng.seed = 70123
 	for ex in expansion_routes:
-		if ex.get("parking", false):
+		if ex.get("parking", false) or ex.has("service"):
 			continue
 		var c := ex["curve"] as Curve3D
 		var nm: String = ex["name"]
@@ -1319,7 +1428,7 @@ func _build_expansion_foliage(canopy: Mesh, palm: Mesh, grass: Mesh) -> void:
 				var side := Vector3(-tangent.z, 0.0, tangent.x).normalized()
 				for side_sign: float in [-1.0, 1.0]:
 					var pos := point + side * side_sign * rng.randf_range(23.0, 48.0)
-					if _road_clearance(pos) > 17.0:
+					if _road_clearance(pos) > 17.0 and _outside_service_sites(pos, 6.0):
 						pos.y = _terrain_surface_height(pos.x, pos.z) - 0.12
 						var transform := Transform3D(Basis(Vector3.UP, rng.randf_range(0.0, TAU)).scaled(Vector3.ONE * rng.randf_range(0.85, 1.3)), pos - center)
 						if coastal and palm != null:
@@ -1327,7 +1436,7 @@ func _build_expansion_foliage(canopy: Mesh, palm: Mesh, grass: Mesh) -> void:
 						else:
 							trees.append(transform)
 					var tuft := point + side * side_sign * rng.randf_range(10.0, 16.0)
-					if _road_clearance(tuft) > 8.5:
+					if _road_clearance(tuft) > 8.5 and _outside_service_sites(tuft, 2.0):
 						tuft.y = _terrain_surface_height(tuft.x, tuft.z)
 						grasses.append(Transform3D(Basis(Vector3.UP, rng.randf_range(0.0, TAU)), tuft - center))
 				d += spacing

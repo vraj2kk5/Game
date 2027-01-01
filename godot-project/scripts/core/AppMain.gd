@@ -574,7 +574,7 @@ func _nearest_service() -> Dictionary:
 		if kind not in ["garage", "fuel", "ev"]:
 			continue
 		var distance := vehicle.global_position.distance_to(poi["position"] as Vector3)
-		if distance < min_dist:
+		if distance < min_dist and distance <= float(poi.get("service_radius", SERVICE_RADIUS)):
 			nearest = poi
 			min_dist = distance
 	return nearest
